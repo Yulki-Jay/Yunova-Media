@@ -7,7 +7,7 @@ use std::{
 use axum::{
     Router,
     body::Body,
-    extract::{Path as AxumPath, State},
+    extract::{Path as AxumPath, Query, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::{
     AppState,
-    auth::{AuthContext, AuthError},
+    auth::{self, AuthContext, AuthError},
 };
 
 #[derive(Debug, FromRow)]
@@ -73,6 +73,21 @@ struct ProgressSummary {
     completed: bool,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionCreated {
+    #[serde(flatten)]
+    session: SessionResponse,
+    stream_token: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StreamQuery {
+    stream_token: Option<String>,
+    api_key: Option<String>,
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/playback/sessions", post(start_session))
@@ -82,6 +97,10 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/v1/playback/sessions/{id}", post(stop_session))
         .route("/api/v1/playback/progress/{item_id}", get(get_progress))
+        .route(
+            "/api/v1/playback/items/{version_id}/stream-token",
+            post(refresh_stream_token),
+        )
         .route(
             "/api/v1/playback/stream/{version_id}",
             get(stream_version).head(stream_version),
@@ -97,6 +116,20 @@ async fn find_version(
         .bind(version_id).bind(context.server_id).fetch_optional(pool).await.map_err(|_|AuthError::Unavailable)?.ok_or(AuthError::Forbidden)
 }
 
+pub async fn find_session_stream_token(
+    pool: &sqlx::PgPool,
+    context: &AuthContext,
+    version_id: Uuid,
+) -> Result<String, AuthError> {
+    let token = Uuid::new_v4().to_string();
+    let result = sqlx::query("INSERT INTO playback_stream_grants(id,session_id,server_id,user_id,version_id,token_hash,expires_at) SELECT $1,p.id,$2,$3,$4,$5,clock_timestamp()+INTERVAL '10 minutes' FROM playback_sessions p WHERE p.server_id=$2 AND p.user_id=$3 AND p.version_id=$4 AND p.state NOT IN ('stopped','ended') ORDER BY p.last_reported_at DESC LIMIT 1")
+        .bind(Uuid::new_v4()).bind(context.server_id).bind(context.user_id).bind(version_id).bind(auth::token_hash(&token)).execute(pool).await.map_err(|_|AuthError::Unavailable)?;
+    if result.rows_affected() != 1 {
+        return Err(AuthError::Forbidden);
+    }
+    Ok(token)
+}
+
 async fn start_session(
     State(state): State<AppState>,
     context: AuthContext,
@@ -110,10 +143,28 @@ async fn start_session(
         return Err(AuthError::Forbidden);
     }
     let id = Uuid::new_v4();
+    let stream_token = Uuid::new_v4().to_string();
     let duration = body.duration_ms.unwrap_or(0);
-    let result:SessionResponse=sqlx::query_as("INSERT INTO playback_sessions(id,server_id,user_id,device_id,item_id,version_id,duration_ms) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,item_id,version_id,state,position_ms,duration_ms,sequence")
-        .bind(id).bind(context.server_id).bind(context.user_id).bind(context.device_id).bind(body.item_id).bind(body.version_id).bind(duration).fetch_one(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
-    Ok((StatusCode::CREATED, axum::Json(result)).into_response())
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+    let result: SessionResponse = sqlx::query_as("INSERT INTO playback_sessions(id,server_id,user_id,device_id,item_id,version_id,duration_ms) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,item_id,version_id,state,position_ms,duration_ms,sequence")
+        .bind(id).bind(context.server_id).bind(context.user_id).bind(context.device_id).bind(body.item_id).bind(body.version_id).bind(duration).fetch_one(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
+    sqlx::query("INSERT INTO playback_stream_grants(id,session_id,server_id,user_id,version_id,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,$6,clock_timestamp()+INTERVAL '10 minutes')")
+        .bind(Uuid::new_v4()).bind(id).bind(context.server_id).bind(context.user_id).bind(body.version_id).bind(auth::token_hash(&stream_token)).execute(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
+    tx.commit().await.map_err(|_| AuthError::Unavailable)?;
+    let response = SessionCreated {
+        session: result,
+        stream_token,
+    };
+    Ok((
+        StatusCode::CREATED,
+        [(header::CACHE_CONTROL, "no-store")],
+        axum::Json(response),
+    )
+        .into_response())
 }
 
 async fn report_progress(
@@ -144,8 +195,34 @@ async fn report_progress(
     };
     sqlx::query("INSERT INTO playback_progress(server_id,user_id,item_id,version_id,position_ms,duration_ms,sequence,completed) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(server_id,user_id,item_id) DO UPDATE SET position_ms=EXCLUDED.position_ms,duration_ms=EXCLUDED.duration_ms,version_id=EXCLUDED.version_id,sequence=EXCLUDED.sequence,completed=EXCLUDED.completed,updated_at=clock_timestamp() WHERE playback_progress.sequence<EXCLUDED.sequence")
         .bind(context.server_id).bind(context.user_id).bind(result.item_id).bind(result.version_id).bind(result.position_ms).bind(result.duration_ms).bind(result.sequence).bind(result.state == "ended").execute(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
+    sqlx::query("UPDATE playback_stream_grants SET expires_at=clock_timestamp()+INTERVAL '10 minutes' WHERE session_id=$1 AND revoked_at IS NULL")
+        .bind(id).execute(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
+    if result.state == "ended" || result.state == "stopped" {
+        sqlx::query("UPDATE playback_stream_grants SET revoked_at=clock_timestamp() WHERE session_id=$1 AND revoked_at IS NULL")
+            .bind(id).execute(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
+    }
     tx.commit().await.map_err(|_| AuthError::Unavailable)?;
     Ok((StatusCode::OK, axum::Json(result)).into_response())
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StreamTokenResponse {
+    stream_token: String,
+}
+
+async fn refresh_stream_token(
+    State(state): State<AppState>,
+    context: AuthContext,
+    AxumPath(version_id): AxumPath<Uuid>,
+) -> Result<Response, AuthError> {
+    let stream_token = find_session_stream_token(&state.pool, &context, version_id).await?;
+    Ok((
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, "no-store")],
+        axum::Json(StreamTokenResponse { stream_token }),
+    )
+        .into_response())
 }
 
 async fn get_progress(
@@ -170,6 +247,8 @@ async fn stop_session(
     if result.rows_affected() != 1 {
         return Err(AuthError::Forbidden);
     }
+    sqlx::query("UPDATE playback_stream_grants SET revoked_at=clock_timestamp() WHERE session_id=$1 AND revoked_at IS NULL")
+        .bind(id).execute(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -213,14 +292,42 @@ fn parse_range(headers: &HeaderMap, size: u64) -> Result<(u64, u64, StatusCode),
     Ok((start, end, StatusCode::PARTIAL_CONTENT))
 }
 
+async fn stream_grant(
+    pool: &sqlx::PgPool,
+    version_id: Uuid,
+    token: &str,
+) -> Result<VersionPath, AuthError> {
+    if token.len() > 128 {
+        return Err(AuthError::Unauthorized);
+    }
+    sqlx::query_as("SELECT v.item_id,v.relative_path,s.canonical_root FROM playback_stream_grants g JOIN playback_sessions p ON p.id=g.session_id AND p.server_id=g.server_id AND p.user_id=g.user_id AND p.version_id=g.version_id JOIN media_versions v ON v.id=g.version_id JOIN media_sources s ON s.id=v.source_id AND s.server_id=g.server_id WHERE g.token_hash=$1 AND g.version_id=$2 AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp() AND p.state NOT IN ('stopped','ended') AND v.status='available'")
+        .bind(auth::token_hash(token)).bind(version_id).fetch_optional(pool).await.map_err(|_| AuthError::Unavailable)?.ok_or(AuthError::Unauthorized)
+}
+
+async fn stream_from_user_auth(
+    pool: &sqlx::PgPool,
+    version_id: Uuid,
+    headers: &HeaderMap,
+    api_key: Option<&str>,
+) -> Result<VersionPath, AuthError> {
+    let metadata = auth::parse_credentials(headers, api_key)?;
+    let server = auth::server(pool).await?;
+    let context = auth::authenticate(pool, server.id, &metadata).await?;
+    find_version(pool, &context, version_id).await
+}
+
 async fn stream_version(
     State(state): State<AppState>,
-    context: AuthContext,
     AxumPath(version_id): AxumPath<Uuid>,
     method: Method,
+    Query(query): Query<StreamQuery>,
     headers: HeaderMap,
 ) -> Result<Response, AuthError> {
-    let version = find_version(&state.pool, &context, version_id).await?;
+    let version = if let Some(token) = query.stream_token.as_deref() {
+        stream_grant(&state.pool, version_id, token).await?
+    } else {
+        stream_from_user_auth(&state.pool, version_id, &headers, query.api_key.as_deref()).await?
+    };
     let path = PathBuf::from(&version.canonical_root).join(&version.relative_path);
     let metadata = tokio::fs::symlink_metadata(&path)
         .await
