@@ -1,0 +1,20 @@
+export type Source = { Id: string; RootPath: string; CanonicalRoot: string; Status: string };
+export type ScanStatus = { Id: string; SourceId: string; Generation: number; Status: string; FilesSeen: number; FilesChanged: number; FilesMissing: number; TaskStatus?: string; Attempts?: number; LastError?: string | null };
+export type MediaItem = { Id: string; Title: string; MediaType: string };
+export type ItemPage = { Items: MediaItem[]; TotalRecordCount: number; StartIndex: number };
+
+export class ApiError extends Error { constructor(readonly status: number, message: string) { super(message); } }
+export class YunovaApi {
+  constructor(private readonly base = "") {}
+  private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    const response = await fetch(`${this.base}${path}`, { ...init, headers: { "Content-Type": "application/json", ...(init.headers ?? {}) } });
+    if (!response.ok) throw new ApiError(response.status, response.status === 401 ? "登录已过期" : `请求失败 (${response.status})`);
+    return response.status === 204 ? (undefined as T) : (await response.json() as T);
+  }
+  login(username: string, password: string) { return this.request<{ AccessToken: string; User: { Id: string; Name: string } }>("/Users/AuthenticateByName", { method: "POST", body: JSON.stringify({ Username: username, Pw: password }) }); }
+  sources(token: string) { return this.request<Source[]>("/api/v1/media/sources", { headers: { "X-Emby-Token": token } }); }
+  addSource(token: string, rootPath: string) { return this.request<Source>("/api/v1/media/sources", { method: "POST", headers: { "X-Emby-Token": token }, body: JSON.stringify({ RootPath: rootPath }) }); }
+  startScan(token: string, sourceId: string) { return this.request<{ ScanId: string; TaskId: string; Status: string }>(`/api/v1/media/sources/${sourceId}/scan`, { method: "POST", headers: { "X-Emby-Token": token } }); }
+  scanStatus(token: string, sourceId: string) { return this.request<ScanStatus[]>(`/api/v1/media/sources/${sourceId}/scan-status`, { headers: { "X-Emby-Token": token } }); }
+  items(token: string, search = "") { return this.request<ItemPage>(`/api/v1/media/items?Limit=50&SearchTerm=${encodeURIComponent(search)}`, { headers: { "X-Emby-Token": token } }); }
+}

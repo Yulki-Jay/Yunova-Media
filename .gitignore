@@ -13,3 +13,6 @@ __pycache__/
 /media/
 /data/
 /dist/
+
+apps/web/dist/
+node_modules/

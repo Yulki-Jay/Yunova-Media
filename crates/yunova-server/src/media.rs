@@ -88,6 +88,23 @@ struct ScanAccepted {
     status: &'static str,
 }
 
+#[derive(Serialize, FromRow)]
+#[serde(rename_all = "PascalCase")]
+struct ScanStatus {
+    id: Uuid,
+    source_id: Uuid,
+    generation: i64,
+    status: String,
+    files_seen: i32,
+    files_changed: i32,
+    files_missing: i32,
+    started_at: OffsetDateTime,
+    finished_at: Option<OffsetDateTime>,
+    task_status: Option<String>,
+    attempts: Option<i32>,
+    last_error: Option<String>,
+}
+
 #[derive(Deserialize, Default)]
 struct ItemQuery {
     start_index: Option<i64>,
@@ -116,6 +133,10 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/media/sources/{id}/scan", post(start_scan))
         .route("/api/v1/media/items", get(list_items))
         .route("/api/v1/media/items/{id}", get(get_item))
+        .route(
+            "/api/v1/media/sources/{source_id}/scan-status",
+            get(scan_status),
+        )
         .layer(DefaultBodyLimit::max(16 * 1024))
 }
 
@@ -189,6 +210,23 @@ async fn start_scan(
         },
         StatusCode::ACCEPTED,
     ))
+}
+
+async fn scan_status(
+    State(state): State<AppState>,
+    context: AuthContext,
+    AxumPath(source_id): AxumPath<Uuid>,
+) -> Result<Response, AuthError> {
+    context.require_admin()?;
+    let rows: Vec<ScanStatus> = sqlx::query_as(
+        "SELECT r.id,r.source_id,r.generation,r.status,r.files_seen,r.files_changed,r.files_missing,r.started_at,r.finished_at,t.status AS task_status,t.attempts,t.last_error FROM scan_runs r JOIN media_sources s ON s.id=r.source_id LEFT JOIN task_queue t ON t.id=r.task_id WHERE r.source_id=$1 AND s.server_id=$2 ORDER BY r.generation DESC LIMIT 50",
+    )
+    .bind(source_id)
+    .bind(context.server_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    Ok(response(rows, StatusCode::OK))
 }
 
 async fn list_items(

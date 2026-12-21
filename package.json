@@ -1,0 +1,6 @@
+{
+  "name": "yunova-media",
+  "private": true,
+  "packageManager": "npm@11.20.0",
+  "workspaces": ["apps/web"]
+}
