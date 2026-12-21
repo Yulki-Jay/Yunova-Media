@@ -21,7 +21,7 @@ curl -i http://127.0.0.1:8096/api/v1/health/ready
 
 ## Compose（待真实 daemon 验证）
 
-复制 `.env.example` 为未入库的 `.env`，设置随机数据库密码和与其一致、正确 URL 编码的 `DATABASE_URL`，再执行：
+复制 `docs/deployment/env.example` 为未入库的 `.env`，设置随机数据库密码和与其一致、正确 URL 编码的 `DATABASE_URL`，再执行：
 
 ```bash
 docker compose config --quiet
