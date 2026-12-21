@@ -2,10 +2,11 @@
 
 ## 本机运行（已验证）
 
-先安装并锁定 Rust 1.100.1（仓库根目录的 `rust-toolchain.toml`），准备 PostgreSQL 18。服务只读取 `DATABASE_URL`，不会自动创建数据库或迁移业务 schema：
+先安装并锁定 Rust 1.100.1（仓库根目录的 `rust-toolchain.toml`），准备 PostgreSQL 18。服务只读取 `DATABASE_URL`，默认不会自动迁移 schema；首次部署或升级先显式运行迁移：
 
 ```bash
 export DATABASE_URL='postgresql://yunova:密码@127.0.0.1:5432/yunova?sslmode=disable'
+PATH="$HOME/.cargo/bin:$PATH" cargo run -p yunova-server -- --migrate
 export YUNOVA_BIND='127.0.0.1:8096'
 PATH="$HOME/.cargo/bin:$PATH" cargo run -p yunova-server
 ```
@@ -32,7 +33,7 @@ docker compose down
 # 删除数据须显式执行 docker compose down --volumes
 ```
 
-Compose 使用 PostgreSQL 18.7 与 Rust/Debian 镜像的 2026-12-21 manifest digest；digest 只锁定标签对应的多架构 manifest，目标平台实际拉取仍需 daemon/平台验证。PostgreSQL 命名卷挂载 `/var/lib/postgresql`，以适配官方 18 系列默认 `PGDATA` 层级。数据库健康后才启动服务，但服务本身仍处理运行时断连。
+Compose 使用 PostgreSQL 18.7 与 Rust/Debian 镜像的 2026-12-21 manifest digest；digest 只锁定标签对应的多架构 manifest，目标平台实际拉取仍需 daemon/平台验证。PostgreSQL 命名卷挂载 `/var/lib/postgresql`，以适配官方 18 系列默认 `PGDATA` 层级。数据库健康后才启动服务，但服务本身仍处理运行时断连。迁移失败必须阻止部署并检查日志中的脱敏错误；不要让服务启动流程无条件执行迁移。升级只允许向前添加新的版本化迁移，不执行回滚或直接修改已应用 migration。测试数据库必须是独立实例，不能当作生产数据库使用。
 
 当前环境 `docker compose config --quiet` 已通过；Docker daemon socket 权限拒绝，因此未执行镜像拉取、容器启动、arm64 构建或卷恢复测试，不能写成通过。
 

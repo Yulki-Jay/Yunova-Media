@@ -1,4 +1,6 @@
 pub mod config;
+pub mod db;
+pub mod tasks;
 
 use std::time::Duration;
 

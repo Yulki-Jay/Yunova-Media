@@ -3,7 +3,7 @@ mod probe;
 use std::{process::ExitCode, time::Duration};
 
 use tracing_subscriber::EnvFilter;
-use yunova_server::{AppState, config::Config, router};
+use yunova_server::{AppState, config::Config, db, router};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -22,8 +22,17 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         };
     }
+    if args == ["--migrate"] {
+        return match migrate().await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                tracing::error!(message, "数据库迁移失败");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if !args.is_empty() {
-        tracing::error!("仅接受 --healthcheck 或不带参数运行");
+        tracing::error!("仅接受 --healthcheck、--migrate 或不带参数运行");
         return ExitCode::FAILURE;
     }
     match run().await {
@@ -33,6 +42,15 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+async fn migrate() -> Result<(), &'static str> {
+    let config = Config::from_env()?;
+    let pool = config.pool();
+    db::migrate(&pool).await.map_err(|_| "数据库迁移失败")?;
+    pool.close().await;
+    tracing::info!("数据库迁移完成");
+    Ok(())
 }
 
 async fn run() -> Result<(), &'static str> {
