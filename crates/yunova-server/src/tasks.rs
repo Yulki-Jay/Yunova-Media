@@ -136,6 +136,31 @@ pub async fn claim(
     Ok(Some(task))
 }
 
+pub async fn claim_specific(
+    pool: &PgPool,
+    id: Uuid,
+    worker: &str,
+    lease_for: Duration,
+) -> Result<bool, sqlx::Error> {
+    let lease_for = time::Duration::try_from(lease_for)
+        .map_err(|_| sqlx::Error::Protocol("lease duration is out of range".into()))?;
+    let result = sqlx::query(
+        r#"
+        UPDATE task_queue
+        SET status = 'running', lease_owner = $2,
+            lease_until = CURRENT_TIMESTAMP + $3,
+            attempts = attempts + 1, updated_at = CURRENT_TIMESTAMP
+        WHERE id = $1 AND status = 'queued' AND available_at <= CURRENT_TIMESTAMP
+        "#,
+    )
+    .bind(id)
+    .bind(worker)
+    .bind(lease_for)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
 pub async fn complete(pool: &PgPool, id: Uuid, worker: &str) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
         r#"

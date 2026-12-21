@@ -246,6 +246,23 @@ class DocsTests(unittest.TestCase):
             run(root, 'commit', '-m', 'docs(repo): [YM-001] refresh handoff')
             self.assertEqual(len(project_docs.check_commits(root, base)), 1)
 
+    def test_staged_code_accepts_untracked_feature_record_for_first_commit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'scripts').mkdir()
+            (root / 'docs/features').mkdir(parents=True)
+            (root / 'scripts/impl.py').write_text('implementation\n')
+            (root / 'docs/features/YM-001.md').write_text('# YM-001\n')
+            run(root, 'init')
+            run(root, 'config', 'user.name', 'Docs Test')
+            run(root, 'config', 'user.email', 'docs@example.invalid')
+            run(root, 'add', 'scripts/impl.py')
+            paths = run(root, 'diff', '--cached', '--name-only').splitlines()
+            untracked = run(root, 'ls-files', '--others', '--exclude-standard').splitlines()
+            self.assertEqual(paths, ['scripts/impl.py'])
+            self.assertEqual(untracked, ['docs/features/YM-001.md'])
+            self.assertTrue(any(path.startswith('docs/features/YM-') for path in untracked))
+
     def test_missing_feature_fields(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

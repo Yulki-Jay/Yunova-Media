@@ -6,7 +6,7 @@
 - 阶段：M0；YM-001 已通过，YM-003 静态清单工具已通过，YM-009 本地门禁修复已通过，YM-002 仍因容器 daemon 未验证而保持开发中；YM-004 迁移与持久任务队列已通过本地/真实 PostgreSQL 测试；YM-005 本地身份基础已实现，目标 Emby 互通待验证。初始仓库仅含 `CLAUDE.md` 与 `docs/yunova-media.md`，现已增加可运行 Rust 服务、Emby 清单工具和工程检查。
 - 当前 YM：YM-006（本地媒体源与增量扫描）与 YM-011（Web M1 客户端）；YM-005 身份模块已实现并待真实 Emby 差分；Web 真播放/续播依赖 YM-008/006。
 - Emby：目标 4.10.3.0；公开静态规格 4.1.1.0 仅作 YM-003 清单种子，仍无真实目标实例，不把静态文档视作目标服务器实测。
-- 环境：Rust 1.100.1 与独立 PostgreSQL 18.7 已验证；Docker CLI/Compose 存在但 daemon socket 权限拒绝，容器启动和卷恢复待验证。
+- 环境：Rust 1.100.1 与独立 PostgreSQL 18.7 已验证；Docker CLI/Compose 存在但 daemon socket 权限拒绝，容器启动和卷恢复待验证；PATH 没有 FFprobe、pnpm 或 Chromium，媒体探测/浏览器端真实播放尚不能声称通过。
 
 ## Git
 
@@ -14,4 +14,4 @@
 
 ## 下一步
 
-YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL 18.7 smoke（停库/恢复/退出/脱敏）和 Compose 配置解析；容器 daemon 恢复前保留容器部署为待验证。YM-003 已集成并通过 17 项静态契约测试。YM-004 已在独立 PostgreSQL 18.7 上通过 4 项任务队列集成测试及 YM-002 ready 测试；`sqlx::migrate!` 和 `_sqlx_migrations` 已真实验证。YM-009 已通过 15 项工程工具测试，锚点和 PR 检查修复待 GitHub Actions 云端运行验证。YM-004 已集成至 `81415db0814e78206c2bd04ad2132a0a1815caec` 并核验远端；旧文档 CI run `50772726370` 成功。YM-010 云端 run `50776633778`（head `b59138d`）文档、Rust 和数据库 job 全部成功。YM-005 首次 CI run `50777195462` 因功能记录状态字段带附加文案未通过；已在提交 `940da71e1d0e611edc9d52551a346537f1177682` 修复，本地文档工具测试通过且云端文档 job `50778800969` 成功。YM-005 对应代码在 `663658ebb3b28bffa3674bfb607c38cfc55f84f1`（状态修复后的分支头 `940da71e...`），真实 PG18.7 auth 2/2、task queue 4/4、readiness 1/1 和 HTTP discovery/login/protected read/logout/revoked-token 401 已在本地专用临时实例验证；目标 Emby 和第三方客户端仍未测。集成后需运行完整云端 CI、再开始 YM-006。
+YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL 18.7 smoke（停库/恢复/退出/脱敏）和 Compose 配置解析；容器 daemon 恢复前保留容器部署为待验证。YM-006 PostgreSQL 18.7 集成覆盖初扫/字幕/视频、删除标 missing、symlink 排除、root offline 不标 missing；扫描由当前 API handler 调用 `claim_specific` 后 `tokio::spawn` 执行，**它仍依赖接管/重启后从持久队列恢复的后台 worker 才算生产可恢复任务**；目录遍历当前同步执行在 Tokio 任务线程，需后续放入有界阻塞工作线程。YM-003 已集成并通过 17 项静态契约测试。YM-004 已在独立 PostgreSQL 18.7 上通过 4 项任务队列集成测试及 YM-002 ready 测试；`sqlx::migrate!` 和 `_sqlx_migrations` 已真实验证。YM-009 已通过 15 项工程工具测试，锚点和 PR 检查修复待 GitHub Actions 云端运行验证。YM-004 已集成至 `81415db0814e78206c2bd04ad2132a0a1815caec` 并核验远端；旧文档 CI run `50772726370` 成功。YM-010 云端 run `50776633778`（head `b59138d`）文档、Rust 和数据库 job 全部成功。YM-005 首次 CI run `50777195462` 因功能记录状态字段带附加文案未通过；已在提交 `940da71e1d0e611edc9d52551a346537f1177682` 修复，本地文档工具测试通过且云端文档 job `50778800969` 成功。YM-005 对应代码在 `663658ebb3b28bffa3674bfb607c38cfc55f84f1`（状态修复后的分支头 `940da71e...`），真实 PG18.7 auth 2/2、task queue 4/4、readiness 1/1 和 HTTP discovery/login/protected read/logout/revoked-token 401 已在本地专用临时实例验证；目标 Emby 和第三方客户端仍未测。集成后需运行完整云端 CI、再开始 YM-006。
