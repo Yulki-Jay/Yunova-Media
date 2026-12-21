@@ -7,5 +7,8 @@
 - 2026-12-21 · [YM-003](docs/features/YM-003.md) · Emby 静态契约导入与可重建兼容清单（已通过）
 - 2026-12-21 · [YM-004](docs/features/YM-004.md) · PostgreSQL 迁移与持久任务队列基础（已通过）
 - 2026-12-21 · [YM-005](docs/features/YM-005.md) · Emby 身份、用户与权限契约（待验证）
+- 2026-12-21 · [YM-006](docs/features/YM-006.md) · 本地媒体源与增量扫描（开发中）
+- 2026-12-21 · [YM-007](docs/features/YM-007.md) · Web 播放与管理端（待开发）
+- 2026-12-21 · [YM-008](docs/features/YM-008.md) · 播放会话、进度持久化与流媒体（待开发）
 - 2026-12-21 · [YM-009](docs/features/YM-009.md) · 文档锚点检查与 PR 提交流程门禁（已通过）
 - 2026-12-21 · [YM-010](docs/features/YM-010.md) · Rust 与真实数据库回归门禁（已通过）
