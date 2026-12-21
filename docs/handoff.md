@@ -4,7 +4,7 @@
 
 - 日期：2026-12-21
 - 阶段：M0；YM-001 已通过，YM-003 静态清单工具已通过，YM-009 本地门禁修复已通过，YM-002 仍因容器 daemon 未验证而保持开发中；YM-004 迁移与持久任务队列已通过本地/真实 PostgreSQL 测试；YM-005 本地身份基础已实现，目标 Emby 互通待验证。初始仓库仅含 `CLAUDE.md` 与 `docs/yunova-media.md`，现已增加可运行 Rust 服务、Emby 清单工具和工程检查。
-- 当前 YM：YM-008（播放会话、Range 传输与续播）；YM-011 已集成 Web 管理端基础；YM-012 已集成持久扫描 worker；Web 真播放仍依赖 YM-008。YM-005 身份模块已实现并待真实 Emby 差分；Web 真播放/续播依赖 YM-008/006。
+- 当前 YM：YM-008 已集成播放会话、进度 fencing 和基础 Range；后续补充完整大文件流、PlaybackInfo、转码与真实 Web 播放；YM-011 已集成 Web 管理端基础；YM-012 已集成持久扫描 worker；Web 真播放仍依赖 YM-008。YM-005 身份模块已实现并待真实 Emby 差分；Web 真播放/续播依赖 YM-008/006。
 - Emby：目标 4.10.3.0；公开静态规格 4.1.1.0 仅作 YM-003 清单种子，仍无真实目标实例，不把静态文档视作目标服务器实测。
 - 环境：Rust 1.100.1 与独立 PostgreSQL 18.7 已验证；Docker CLI/Compose 存在但 daemon socket 权限拒绝，容器启动和卷恢复待验证；PATH 没有 FFprobe、pnpm 或 Chromium，媒体探测/浏览器端真实播放尚不能声称通过。
 

@@ -1,0 +1,93 @@
+use std::{fs, time::Duration};
+
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+};
+use sqlx::{PgPool, postgres::PgPoolOptions};
+use tower::ServiceExt;
+use uuid::Uuid;
+use yunova_server::{AppState, auth, db, router};
+
+async fn pool() -> PgPool {
+    let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL required");
+    let pool = PgPoolOptions::new()
+        .max_connections(8)
+        .connect(&url)
+        .await
+        .unwrap();
+    db::migrate(&pool).await.unwrap();
+    pool
+}
+
+#[tokio::test]
+#[ignore = "需要专用 PostgreSQL 18，设置 TEST_DATABASE_URL"]
+async fn playback_progress_rejects_stale_sequence() {
+    let pool = pool().await;
+    let server = auth::server(&pool).await.unwrap();
+    let uid = Uuid::new_v4();
+    let did = Uuid::new_v4();
+    let sid = Uuid::new_v4();
+    let item = Uuid::new_v4();
+    let version = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,server_id,name,password_hash,is_admin,is_hidden) VALUES($1,$2,$3,'',FALSE,FALSE)").bind(uid).bind(server.id).bind(format!("play-{uid}")).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO devices(id,server_id,device_id,client,device_name,version) VALUES($1,$2,$3,'test','test','test')",
+    )
+    .bind(did)
+    .bind(server.id)
+    .bind(format!("device-{uid}"))
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO media_items(id,server_id,title,media_type) VALUES($1,$2,'Movie','video')",
+    )
+    .bind(item)
+    .bind(server.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let root = std::env::temp_dir().join(format!("playback-{sid}"));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("Movie.mp4"), b"0123456789").unwrap();
+    sqlx::query(
+        "INSERT INTO media_sources(id,server_id,root_path,canonical_root) VALUES($1,$2,$3,$3)",
+    )
+    .bind(sid)
+    .bind(server.id)
+    .bind(root.to_string_lossy().to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO media_versions(id,item_id,source_id,relative_path,file_kind,size_bytes,mtime_ns,status,probe_status) VALUES($1,$2,$3,'Movie.mp4','video',10,0,'available','unavailable')").bind(version).bind(item).bind(sid).execute(&pool).await.unwrap();
+    let token = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO user_tokens(id,server_id,user_id,device_id,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,CURRENT_TIMESTAMP+INTERVAL '1 hour')").bind(Uuid::new_v4()).bind(server.id).bind(uid).bind(did).bind(auth::token_hash(&token)).execute(&pool).await.unwrap();
+    let app = router(AppState {
+        pool: pool.clone(),
+        health_timeout: Duration::from_millis(200),
+    });
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/playback/stream/{version}"))
+                .header("X-Emby-Token", &token)
+                .header("Range", "bytes=2-5")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(
+        axum::body::to_bytes(response.into_body(), 100)
+            .await
+            .unwrap()
+            .as_ref(),
+        b"2345"
+    );
+    fs::remove_dir_all(root).unwrap();
+    pool.close().await;
+}
