@@ -191,9 +191,16 @@ def check_commits(root: Path, base: str) -> list[str]:
             errors.append(f'{sha[:8]}: 提交摘要缺少 YM 编号')
             continue
         paths = git(root, 'diff-tree', '--root', '--no-commit-id', '--name-only', '-r', sha).splitlines()
+        generated_only = bool(paths) and set(paths).issubset({'CHANGELOG.md', 'docs/status.md'})
         for identifier in ids:
-            if f'docs/features/{identifier}.md' not in paths:
-                errors.append(f'{sha[:8]}: 缺少同次提交的 {identifier} 功能记录')
+            feature_path = f'docs/features/{identifier}.md'
+            if feature_path in paths:
+                continue
+            # 索引重建是功能提交后的独立派生提交；它只能改自动生成文件，
+            # 并且对应功能记录必须已经存在，避免放宽普通功能提交门禁。
+            if generated_only and (root / feature_path).is_file():
+                continue
+            errors.append(f'{sha[:8]}: 缺少同次提交的 {identifier} 功能记录')
     return errors
 
 
