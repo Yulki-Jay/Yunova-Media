@@ -3,8 +3,8 @@
 ## 当前基线
 
 - 日期：2026-12-21
-- 阶段：M0；YM-001 已通过，YM-003 静态清单工具已通过，YM-009 本地门禁修复已通过，YM-002 仍因容器 daemon 未验证而保持开发中。初始仓库仅含 `CLAUDE.md` 与 `docs/yunova-media.md`，现已增加可运行 Rust 服务、Emby 清单工具和工程检查。
-- 当前 YM：YM-009（文档锚点检查、PR head/base 门禁和回归测试）。
+- 阶段：M0；YM-001 已通过，YM-003 静态清单工具已通过，YM-009 本地门禁修复已通过，YM-002 仍因容器 daemon 未验证而保持开发中；YM-004 迁移与持久任务队列已通过本地/真实 PostgreSQL 测试。初始仓库仅含 `CLAUDE.md` 与 `docs/yunova-media.md`，现已增加可运行 Rust 服务、Emby 清单工具和工程检查。
+- 当前 YM：YM-004（PostgreSQL 迁移与持久任务队列已集成，下一步为 Emby 身份/权限实现）。
 - Emby：目标 4.10.3.0；公开静态规格 4.1.1.0 仅作 YM-003 清单种子，仍无真实目标实例，不把静态文档视作目标服务器实测。
 - 环境：Rust 1.100.1 与独立 PostgreSQL 18.7 已验证；Docker CLI/Compose 存在但 daemon socket 权限拒绝，容器启动和卷恢复待验证。
 
@@ -14,4 +14,4 @@
 
 ## 下一步
 
-YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL 18.7 smoke（停库/恢复/退出/脱敏）和 Compose 配置解析；容器 daemon 恢复前保留容器部署为待验证。YM-003 已集成并通过 17 项静态契约测试。YM-009 已通过 13 项工程工具测试，锚点和 PR 检查修复待 GitHub Actions 云端运行验证。下一步优先恢复 workflow scope 后按提交顺序推送开发分支，再配置真实 Emby 实例推进 M1。
+YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL 18.7 smoke（停库/恢复/退出/脱敏）和 Compose 配置解析；容器 daemon 恢复前保留容器部署为待验证。YM-003 已集成并通过 17 项静态契约测试。YM-004 已在独立 PostgreSQL 18.7 上通过 4 项任务队列集成测试及 YM-002 ready 测试；`sqlx::migrate!` 和 `_sqlx_migrations` 已真实验证。YM-009 已通过 15 项工程工具测试，锚点和 PR 检查修复待 GitHub Actions 云端运行验证。当前分支新增 YM-004 集成提交尚未推送，完成回归后推送并核验，再配置真实 Emby 实例推进 M1。
