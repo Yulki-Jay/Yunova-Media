@@ -189,6 +189,23 @@ class DocsTests(unittest.TestCase):
             run(root, 'commit', '-m', 'docs(repo): [YM-001] refresh index and handoff')
             self.assertEqual(project_docs.check_commits(root, base), [])
 
+    def test_feature_implementation_commit_can_follow_feature_record(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            run(root.parent, 'init', str(root))
+            run(root, 'config', 'user.name', 'Docs Test')
+            run(root, 'config', 'user.email', 'docs@example.invalid')
+            (root / 'docs/features').mkdir(parents=True)
+            (root / 'docs/features/YM-001.md').write_text('# YM-001 feature\n')
+            (root / 'implementation.py').write_text('initial\n')
+            run(root, 'add', '.')
+            run(root, 'commit', '-m', 'feat(test): [YM-001] feature')
+            base = run(root, 'rev-parse', 'HEAD')
+            (root / 'implementation.py').write_text('follow-up\n')
+            run(root, 'add', 'implementation.py')
+            run(root, 'commit', '-m', 'feat(test): [YM-001] follow-up implementation')
+            self.assertEqual(project_docs.check_commits(root, base), [])
+
     def test_generated_index_commit_cannot_hide_other_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

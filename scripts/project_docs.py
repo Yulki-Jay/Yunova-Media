@@ -244,6 +244,14 @@ def check_commits(root: Path, base: str) -> list[str]:
             # 即便它与生成索引/另一功能编号不同。
             if docs_only and prior_path.returncode == 0 and not new_feature_ids:
                 continue
+            # A later implementation commit may continue an already-recorded YM
+            # feature. Keep the guard strict for docs commits and unrelated
+            # mixed commits: only a conventional implementation subject carrying
+            # the same YM identifier gets this continuation exception.
+            subject = git(root, 'show', '-s', '--format=%s', sha)
+            implementation_subject = subject.startswith(("feat:", "feat(", "fix:", "fix(", "refactor:", "refactor(", "test:", "test(", "chore:", "chore("))
+            if prior_path.returncode == 0 and implementation_subject and f'[{identifier}]' in subject:
+                continue
             errors.append(f'{sha[:8]}: 缺少同次提交的 {identifier} 功能记录')
     return errors
 
