@@ -67,6 +67,16 @@ struct ItemSummary {
 
 #[derive(Serialize, FromRow)]
 #[serde(rename_all = "PascalCase")]
+struct ItemInfo {
+    id: Uuid,
+    title: String,
+    media_type: String,
+    created_at: OffsetDateTime,
+    updated_at: OffsetDateTime,
+}
+
+#[derive(Serialize, FromRow)]
+#[serde(rename_all = "PascalCase")]
 struct VersionSummary {
     id: Uuid,
     item_id: Option<Uuid>,
@@ -124,7 +134,7 @@ struct ItemPage {
 #[derive(Serialize)]
 #[serde(rename_all = "PascalCase")]
 struct ItemDetail {
-    item: ItemSummary,
+    item: ItemInfo,
     versions: Vec<VersionSummary>,
 }
 
@@ -265,7 +275,7 @@ async fn get_item(
     context: AuthContext,
     AxumPath(id): AxumPath<Uuid>,
 ) -> Result<Response, AuthError> {
-    let item: ItemSummary = sqlx::query_as("SELECT id,title,media_type,created_at,updated_at FROM media_items WHERE id=$1 AND server_id=$2")
+    let item: ItemInfo = sqlx::query_as("SELECT id,title,media_type,created_at,updated_at FROM media_items WHERE id=$1 AND server_id=$2")
         .bind(id).bind(context.server_id).fetch_optional(&state.pool).await.map_err(|_| AuthError::Unavailable)?.ok_or(AuthError::Forbidden)?;
     let versions: Vec<VersionSummary> = sqlx::query_as("SELECT v.id,v.item_id,v.source_id,v.relative_path,v.file_kind,v.size_bytes,v.mtime_ns,v.status,v.probe_status,v.created_at,v.updated_at FROM media_versions v JOIN media_sources s ON s.id=v.source_id WHERE v.item_id=$1 AND s.server_id=$2 ORDER BY v.status,v.id")
         .bind(id).bind(context.server_id).fetch_all(&state.pool).await.map_err(|_| AuthError::Unavailable)?;

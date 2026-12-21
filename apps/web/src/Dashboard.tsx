@@ -45,7 +45,8 @@ export function Dashboard({ token, logout }: Props) {
     enabled: selectedItemId !== null,
   });
   const selectedItem = detail.data?.Item;
-  const playableVersions = (detail.data?.Versions ?? []).filter(version => version.FileKind === "video" && version.Status === "available");
+  const videoVersions = (detail.data?.Versions ?? []).filter(version => version.FileKind === "video");
+  const playableVersions = videoVersions.filter(version => version.Status === "available");
   const total = items.data?.TotalRecordCount ?? 0;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
@@ -113,8 +114,8 @@ export function Dashboard({ token, logout }: Props) {
         {selectedItem && detail.data && <>
           <p className="muted">{selectedItem.MediaType} · {detail.data.Versions.filter(version => version.FileKind === "video").length} 个视频版本</p>
           {playableVersions.length === 0 && <p className="muted">没有可播放的视频版本。</p>}
-          <div className="versions">{playableVersions.map(version => <button key={version.Id} className="version" onClick={() => { setSelectedItemId(null); setSelectedPlayback({ item: { ...selectedItem, VersionId: version.Id, FileKind: version.FileKind, VersionStatus: version.Status, ProbeStatus: version.ProbeStatus }, versionId: version.Id }); }}>
-            <strong>{version.RelativePath}</strong><span>{formatBytes(version.SizeBytes)} · 探测：{version.ProbeStatus}</span><small>播放此版本</small>
+          <div className="versions">{videoVersions.map(version => <button key={version.Id} className="version" onClick={() => { if (version.Status !== "available") return; setSelectedItemId(null); setSelectedPlayback({ item: { ...selectedItem, VersionId: version.Id, FileKind: version.FileKind, VersionStatus: version.Status, ProbeStatus: version.ProbeStatus }, versionId: version.Id }); }} disabled={version.Status !== "available"}>
+            <strong>{version.RelativePath}</strong><span>{formatBytes(version.SizeBytes)} · {version.Status === "missing" ? "源文件缺失" : `探测：${version.ProbeStatus}`}</span><small>{version.Status === "available" ? "播放此版本" : "暂不可播放"}</small>
           </button>)}</div>
           {detail.data.Versions.some(version => version.FileKind === "subtitle") && <p className="muted">检测到 {detail.data.Versions.filter(version => version.FileKind === "subtitle" && version.Status === "available").length} 个可用外挂字幕；浏览器字幕选择尚未接入。</p>}
         </>}

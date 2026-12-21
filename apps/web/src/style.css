@@ -14,3 +14,5 @@ header { display: flex; align-items: center; justify-content: space-between; gap
 button:disabled { opacity:.48; cursor:not-allowed; }
 @media (max-width:560px) { .pagination { align-items:stretch; flex-direction:column; } .pagination > div { justify-content:space-between; } }
 .detail { margin-top:18px; }.detail header { margin-bottom:12px; }.versions { display:grid; gap:10px; }.version { display:grid; gap:5px; width:100%; text-align:left; color:#f4f1ea; background:#202a36; border:1px solid #344050; border-radius:14px; }.version span { color:#9ba5b3; font-size:.82rem; }.version small { color:#d3f36b; }
+
+.version:disabled { opacity:.58; cursor:not-allowed; }

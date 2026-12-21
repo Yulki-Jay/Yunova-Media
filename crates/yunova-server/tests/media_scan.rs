@@ -171,17 +171,44 @@ async fn local_scan_is_incremental_and_does_not_follow_symlinks() {
         }
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM media_versions WHERE source_id=$1")
-        .bind(Uuid::parse_str(&source_id).unwrap())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    let count = loop {
+        let count: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM media_versions WHERE source_id=$1")
+                .bind(Uuid::parse_str(&source_id).unwrap())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        if count == 2 {
+            break count;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    };
     assert_eq!(count, 2, "视频和字幕入库，symlink 不入库");
     let titles: Vec<String> = sqlx::query_scalar("SELECT title FROM media_items ORDER BY title")
         .fetch_all(&pool)
         .await
         .unwrap();
     assert_eq!(titles, vec!["Movie"]);
+    let item_id: Uuid = sqlx::query_scalar("SELECT id FROM media_items WHERE server_id=(SELECT id FROM servers WHERE singleton=TRUE) AND title='Movie'")
+        .fetch_one(&pool).await.unwrap();
+    let (detail_status, detail) = http(
+        &app,
+        "GET",
+        &format!("/api/v1/media/items/{item_id}"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(detail_status, axum::http::StatusCode::OK, "{detail}");
+    assert_eq!(detail["Item"]["Id"], item_id.to_string());
+    assert_eq!(detail["Versions"].as_array().unwrap().len(), 1);
+    assert!(detail["Versions"].as_array().unwrap().iter().any(|version| version["FileKind"] == "video" && version["RelativePath"] == "Movie.mp4"));
+    let unlinked_subtitles: i64 = sqlx::query_scalar("SELECT count(*) FROM media_versions WHERE source_id=$1 AND file_kind='subtitle' AND item_id IS NULL")
+        .bind(Uuid::parse_str(&source_id).unwrap()).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        unlinked_subtitles, 1,
+        "subtitle is indexed but not guessed onto a movie item"
+    );
     let probe_queued: i64 = sqlx::query_scalar("SELECT count(*) FROM task_queue WHERE kind='media.probe' AND status IN ('queued','running')")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(
