@@ -1,9 +1,9 @@
 mod probe;
 
-use std::{process::ExitCode, time::Duration};
+use std::{io::Read, process::ExitCode, time::Duration};
 
 use tracing_subscriber::EnvFilter;
-use yunova_server::{AppState, config::Config, db, router};
+use yunova_server::{AppState, auth, config::Config, db, router};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -31,8 +31,19 @@ async fn main() -> ExitCode {
             }
         };
     }
+    if args.len() == 2 && matches!(args[0].as_str(), "--bootstrap-admin" | "--create-user") {
+        return match create_user(args[1].clone(), args[0] == "--bootstrap-admin").await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                tracing::error!(message, "本地用户创建失败");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if !args.is_empty() {
-        tracing::error!("仅接受 --healthcheck、--migrate 或不带参数运行");
+        tracing::error!(
+            "仅接受 --healthcheck、--migrate、--bootstrap-admin USERNAME、--create-user USERNAME 或不带参数运行"
+        );
         return ExitCode::FAILURE;
     }
     match run().await {
@@ -109,5 +120,31 @@ async fn shutdown_signal() -> Result<(), &'static str> {
     tokio::signal::ctrl_c()
         .await
         .map_err(|_| "无法监听 Ctrl-C")?;
+    Ok(())
+}
+
+async fn create_user(name: String, admin: bool) -> Result<(), &'static str> {
+    // 密码只从有界 stdin 读取，拒绝交互终端以防终端回显；不接受 argv 或记录密码。
+    use std::io::IsTerminal;
+    if std::io::stdin().is_terminal() {
+        return Err("请通过受保护的管道或文件向 stdin 提供密码；不接受终端输入");
+    }
+    let mut password = String::new();
+    std::io::stdin()
+        .take(1027)
+        .read_to_string(&mut password)
+        .map_err(|_| "读取密码失败")?;
+    if password.ends_with('\n') {
+        password.pop();
+        if password.ends_with('\r') {
+            password.pop();
+        }
+    }
+    let config = Config::from_env()?;
+    let pool = config.pool();
+    let result = auth::create_local_user(&pool, name, password, admin).await;
+    pool.close().await;
+    result?;
+    tracing::info!("本地用户已创建");
     Ok(())
 }

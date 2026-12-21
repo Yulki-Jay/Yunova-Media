@@ -18,6 +18,17 @@ curl -i http://127.0.0.1:8096/api/v1/health/live
 curl -i http://127.0.0.1:8096/api/v1/health/ready
 ```
 
+身份首次初始化需显式迁移后从 stdin 创建管理员；密码不会出现在命令行参数或日志中：
+
+```bash
+PATH="$HOME/.cargo/bin:$PATH" cargo run -p yunova-server -- --migrate
+read -r -s YUNOVA_BOOTSTRAP_PASSWORD
+printf '%s\n' "$YUNOVA_BOOTSTRAP_PASSWORD" | PATH="$HOME/.cargo/bin:$PATH" cargo run -p yunova-server -- --bootstrap-admin admin
+unset YUNOVA_BOOTSTRAP_PASSWORD
+```
+
+`--create-user NAME` 同样从 stdin 读取密码。命令拒绝覆盖已初始化的管理员，数据库迁移不会由正常启动自动执行。认证 token 只返回一次，数据库保存 hash；`Authorization`、`X-Emby-Authorization`、`X-Emby-Token`、`X-MediaBrowser-Token` 和 `api_key` 的兼容边界仍以目标 Emby 实测为准。
+
 `live` 只确认进程响应；`ready` 在 `YUNOVA_HEALTH_TIMEOUT_MS`（默认 1000ms）内执行 `SELECT 1`，数据库不可用返回 503。`YUNOVA_DB_MAX_CONNECTIONS` 默认 4，允许 1–64；探针超时允许 50–10000ms。配置缺失/非法时退出码非零，日志不会输出 URL 或底层数据库错误。
 
 ## Compose（待真实 daemon 验证）

@@ -1,5 +1,7 @@
+pub mod auth;
 pub mod config;
 pub mod db;
+pub mod emby;
 pub mod tasks;
 
 use std::time::Duration;
@@ -28,6 +30,7 @@ struct Health {
 
 pub fn router(state: AppState) -> Router {
     Router::new()
+        .merge(emby::routes())
         .route("/api/v1/health/live", get(live))
         .route("/api/v1/health/ready", get(ready))
         .with_state(state)
