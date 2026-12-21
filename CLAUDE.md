@@ -1,5 +1,7 @@
 # Yunova Media · Claude Code 项目规则
 
+以完整兼容 Emby 为目标，优先复用现有接口，扩展 API 可按需并行开发。参见 [Emby 验收入口](docs/api/emby/README.md)、[六款应用场景表](docs/research/reference-apps.md)；可用 REA 在授权范围内研究 Cuvee，边界见 [调研记录](docs/research/cuvee.md)。
+
 ## 工作入口
 
 - 用中文沟通和编写项目文档。首次开发先阅读 `docs/yunova-media.md` 全文，后续按任务查阅相关章节。保留现有仓库中有效的项目规则。

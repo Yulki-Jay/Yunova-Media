@@ -1,0 +1,15 @@
+/target/
+/node_modules/
+**/node_modules/
+.env
+.env.*
+!.env.example
+*.log
+__pycache__/
+*.pyc
+*.core
+/.local/
+/.cache/
+/media/
+/data/
+/dist/
