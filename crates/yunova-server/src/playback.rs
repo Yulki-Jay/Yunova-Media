@@ -1,5 +1,8 @@
 //! Minimal direct-play session and HTTP Range transport for managed local files.
-use std::{io::{ErrorKind, SeekFrom}, path::PathBuf};
+use std::{
+    io::{ErrorKind, SeekFrom},
+    path::PathBuf,
+};
 
 use axum::{
     Router,
@@ -9,6 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use tokio::{
@@ -17,7 +21,6 @@ use tokio::{
     sync::mpsc,
 };
 use tokio_stream::wrappers::ReceiverStream;
-use bytes::Bytes;
 use uuid::Uuid;
 
 use crate::{
@@ -249,8 +252,12 @@ async fn stream_version(
     let length = if size == 0 { 0 } else { end - start + 1 };
     let (sender, receiver) = mpsc::channel::<Result<Bytes, std::io::Error>>(2);
     if method != Method::HEAD && length > 0 {
-        let mut file = File::open(&canonical).await.map_err(|_| AuthError::Unavailable)?;
-        file.seek(SeekFrom::Start(start)).await.map_err(|_| AuthError::Unavailable)?;
+        let mut file = File::open(&canonical)
+            .await
+            .map_err(|_| AuthError::Unavailable)?;
+        file.seek(SeekFrom::Start(start))
+            .await
+            .map_err(|_| AuthError::Unavailable)?;
         tokio::spawn(async move {
             let mut remaining = length;
             let mut buffer = vec![0_u8; 256 * 1024];
@@ -258,14 +265,28 @@ async fn stream_version(
                 let limit = remaining.min(buffer.len() as u64) as usize;
                 let read = match file.read(&mut buffer[..limit]).await {
                     Ok(read) => read,
-                    Err(error) => { let _ = sender.send(Err(error)).await; return; }
+                    Err(error) => {
+                        let _ = sender.send(Err(error)).await;
+                        return;
+                    }
                 };
                 if read == 0 {
-                    let _ = sender.send(Err(std::io::Error::new(ErrorKind::UnexpectedEof, "media file changed during transfer"))).await;
+                    let _ = sender
+                        .send(Err(std::io::Error::new(
+                            ErrorKind::UnexpectedEof,
+                            "media file changed during transfer",
+                        )))
+                        .await;
                     return;
                 }
                 remaining -= read as u64;
-                if sender.send(Ok(Bytes::copy_from_slice(&buffer[..read]))).await.is_err() { return; }
+                if sender
+                    .send(Ok(Bytes::copy_from_slice(&buffer[..read])))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
             }
         });
     }
