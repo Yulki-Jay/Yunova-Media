@@ -12,4 +12,4 @@
 - 2026-12-21 · [YM-008](docs/features/YM-008.md) · 播放会话、进度持久化与流媒体（待开发）
 - 2026-12-21 · [YM-009](docs/features/YM-009.md) · 文档锚点检查与 PR 提交流程门禁（已通过）
 - 2026-12-21 · [YM-010](docs/features/YM-010.md) · Rust 与真实数据库回归门禁（已通过）
-- 2026-12-21 · [YM-012](docs/features/YM-012.md) · 持久扫描 Worker 生命周期（待开发）
+- 2026-12-21 · [YM-012](docs/features/YM-012.md) · 持久扫描 Worker 生命周期（已集成）

@@ -4,6 +4,7 @@ pub mod db;
 pub mod emby;
 pub mod media;
 pub mod tasks;
+pub mod worker;
 
 use std::time::Duration;
 

@@ -2,7 +2,6 @@
 use std::{
     fs,
     path::{Component, Path, PathBuf},
-    time::{Duration, UNIX_EPOCH},
 };
 
 use axum::{
@@ -13,34 +12,27 @@ use axum::{
     routing::{get, post},
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
-use sqlx::{FromRow, PgPool};
+use sqlx::FromRow;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
     AppState,
     auth::{AuthContext, AuthError},
-    tasks::{self, EnqueueOptions},
+    worker::scan,
 };
 
-const MAX_DEPTH: usize = 64;
-const MAX_FILES: usize = 100_000;
 const MAX_ROOT_BYTES: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MediaError {
     BadRequest,
-    NotFound,
-    Unavailable,
 }
 
 impl From<MediaError> for AuthError {
     fn from(error: MediaError) -> Self {
         match error {
             MediaError::BadRequest => AuthError::BadRequest,
-            MediaError::NotFound => AuthError::Forbidden,
-            MediaError::Unavailable => AuthError::Unavailable,
         }
     }
 }
@@ -60,20 +52,6 @@ struct SourceSummary {
     status: String,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
-}
-
-#[derive(Serialize, FromRow)]
-#[serde(rename_all = "PascalCase")]
-struct ScanSummary {
-    id: Uuid,
-    source_id: Uuid,
-    generation: i64,
-    status: String,
-    files_seen: i32,
-    files_changed: i32,
-    files_missing: i32,
-    started_at: OffsetDateTime,
-    finished_at: Option<OffsetDateTime>,
 }
 
 #[derive(Serialize, FromRow)]
@@ -130,28 +108,6 @@ struct ItemPage {
 struct ItemDetail {
     item: ItemSummary,
     versions: Vec<VersionSummary>,
-}
-
-#[derive(Debug, Clone, sqlx::FromRow)]
-struct SourceRow {
-    id: Uuid,
-    server_id: Uuid,
-    canonical_root: String,
-}
-
-#[derive(Debug, Clone)]
-struct FileObservation {
-    relative_path: String,
-    file_kind: &'static str,
-    title: String,
-    size_bytes: i64,
-    mtime_ns: i64,
-}
-
-#[derive(Debug, Default)]
-struct WalkResult {
-    files: Vec<FileObservation>,
-    complete: bool,
 }
 
 pub fn routes() -> Router<AppState> {
@@ -224,60 +180,11 @@ async fn start_scan(
     AxumPath(id): AxumPath<Uuid>,
 ) -> Result<Response, AuthError> {
     context.require_admin()?;
-    let (run_id, _) = create_scan_run(&state.pool, context.server_id, id).await?;
-    let key = format!("media-scan:{id}:{run_id}");
-    let task = match tasks::enqueue(
-        &state.pool,
-        "media.scan",
-        json!({"source_id":id,"run_id":run_id}),
-        Some(&key),
-        EnqueueOptions {
-            priority: 10,
-            ..Default::default()
-        },
-    )
-    .await
-    {
-        Ok(task) => task,
-        Err(_) => {
-            finish_run(
-                &state.pool,
-                run_id,
-                "failed",
-                0,
-                0,
-                0,
-                Some("queue_unavailable"),
-            )
-            .await
-            .map_err(|_| AuthError::Unavailable)?;
-            return Err(AuthError::Unavailable);
-        }
-    };
-    let pool = state.pool.clone();
-    tokio::spawn(async move {
-        let worker = format!("media-scan-{run_id}");
-        if !tasks::claim_specific(&pool, task.id, &worker, Duration::from_secs(600))
-            .await
-            .unwrap_or(false)
-        {
-            let _ = finish_run(&pool, run_id, "failed", 0, 0, 0, Some("task_unavailable")).await;
-            return;
-        }
-        match scan_run(&pool, id, run_id).await {
-            Ok(_) => {
-                let _ = tasks::complete(&pool, task.id, &worker).await;
-            }
-            Err(_) => {
-                let _ = finish_run(&pool, run_id, "failed", 0, 0, 0, Some("scan_failed")).await;
-                let _ = tasks::fail(&pool, task.id, &worker, "scan_failed", Duration::ZERO).await;
-            }
-        }
-    });
+    let (run_id, task_id) = scan::enqueue(&state.pool, context.server_id, id).await?;
     Ok(response(
         ScanAccepted {
             scan_id: run_id,
-            task_id: task.id,
+            task_id,
             status: "queued",
         },
         StatusCode::ACCEPTED,
@@ -324,212 +231,4 @@ async fn get_item(
     let versions: Vec<VersionSummary> = sqlx::query_as("SELECT v.id,v.item_id,v.source_id,v.relative_path,v.file_kind,v.size_bytes,v.mtime_ns,v.status,v.probe_status,v.created_at,v.updated_at FROM media_versions v JOIN media_sources s ON s.id=v.source_id WHERE v.item_id=$1 AND s.server_id=$2 ORDER BY v.status,v.id")
         .bind(id).bind(context.server_id).fetch_all(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
     Ok(response(ItemDetail { item, versions }, StatusCode::OK))
-}
-
-async fn create_scan_run(
-    pool: &PgPool,
-    server_id: Uuid,
-    source_id: Uuid,
-) -> Result<(Uuid, i64), AuthError> {
-    let mut tx = pool.begin().await.map_err(|_| AuthError::Unavailable)?;
-    let source: SourceRow = sqlx::query_as("SELECT id,server_id,canonical_root FROM media_sources WHERE id=$1 AND server_id=$2 FOR UPDATE")
-        .bind(source_id).bind(server_id).fetch_optional(&mut *tx).await.map_err(|_| AuthError::Unavailable)?.ok_or(AuthError::Forbidden)?;
-    let generation: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(generation),0)+1 FROM scan_runs WHERE source_id=$1",
-    )
-    .bind(source.id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|_| AuthError::Unavailable)?;
-    let active: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM scan_runs WHERE source_id=$1 AND status='running')",
-    )
-    .bind(source.id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|_| AuthError::Unavailable)?;
-    if active {
-        return Err(AuthError::RateLimited);
-    }
-    let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO scan_runs(id,source_id,generation,status,root_snapshot) VALUES ($1,$2,$3,'running',$4)")
-        .bind(id).bind(source.id).bind(generation).bind(source.canonical_root).execute(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
-    tx.commit().await.map_err(|_| AuthError::Unavailable)?;
-    Ok((id, generation))
-}
-
-async fn scan_run(pool: &PgPool, source_id: Uuid, run_id: Uuid) -> Result<ScanSummary, MediaError> {
-    let source: SourceRow =
-        sqlx::query_as("SELECT id,server_id,canonical_root FROM media_sources WHERE id=$1")
-            .bind(source_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|_| MediaError::Unavailable)?
-            .ok_or(MediaError::NotFound)?;
-    let root = PathBuf::from(&source.canonical_root);
-    let initial = fs::canonicalize(&root).map_err(|_| MediaError::Unavailable)?;
-    let walked = walk_files(&initial);
-    let stable = fs::canonicalize(&root)
-        .map(|value| value == initial)
-        .unwrap_or(false);
-    let complete = walked.complete && stable;
-    let mut tx = pool.begin().await.map_err(|_| MediaError::Unavailable)?;
-    let mut changed = 0i32;
-    for file in &walked.files {
-        let existing: Option<(Uuid,Option<Uuid>,i64,i64,String)> = sqlx::query_as("SELECT id,item_id,size_bytes,mtime_ns,status FROM media_versions WHERE source_id=$1 AND relative_path=$2")
-            .bind(source_id).bind(&file.relative_path).fetch_optional(&mut *tx).await.map_err(|_| MediaError::Unavailable)?;
-        let item_id = if file.file_kind == "video" {
-            if let Some(item) = existing.as_ref().and_then(|row| row.1) {
-                Some(item)
-            } else {
-                let item = Uuid::new_v4();
-                sqlx::query("INSERT INTO media_items(id,server_id,title,media_type) VALUES ($1,$2,$3,'video')")
-                    .bind(item)
-                    .bind(source.server_id)
-                    .bind(&file.title)
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|_| MediaError::Unavailable)?;
-                Some(item)
-            }
-        } else {
-            existing.as_ref().and_then(|row| row.1)
-        };
-        if existing
-            .as_ref()
-            .map(|row| row.2 != file.size_bytes || row.3 != file.mtime_ns || row.4 != "available")
-            .unwrap_or(true)
-        {
-            changed += 1;
-        }
-        sqlx::query(r#"INSERT INTO media_versions(id,item_id,source_id,relative_path,file_kind,size_bytes,mtime_ns,status,probe_status,last_seen_run_id)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,'available','unavailable',$8)
-            ON CONFLICT(source_id,relative_path) DO UPDATE SET item_id=COALESCE(EXCLUDED.item_id,media_versions.item_id),file_kind=EXCLUDED.file_kind,size_bytes=EXCLUDED.size_bytes,mtime_ns=EXCLUDED.mtime_ns,status='available',last_seen_run_id=EXCLUDED.last_seen_run_id,updated_at=CURRENT_TIMESTAMP"#)
-            .bind(Uuid::new_v4()).bind(item_id).bind(source_id).bind(&file.relative_path).bind(file.file_kind).bind(file.size_bytes).bind(file.mtime_ns).bind(run_id)
-            .execute(&mut *tx).await.map_err(|_| MediaError::Unavailable)?;
-    }
-    let still_stable = fs::canonicalize(&root)
-        .map(|value| value == initial)
-        .unwrap_or(false);
-    let complete = complete && still_stable;
-    let missing = if complete {
-        sqlx::query("UPDATE media_versions SET status='missing',updated_at=CURRENT_TIMESTAMP WHERE source_id=$1 AND (last_seen_run_id IS NULL OR last_seen_run_id <> $2) AND status <> 'missing'").bind(source_id).bind(run_id).execute(&mut *tx).await.map_err(|_| MediaError::Unavailable)?.rows_affected() as i32
-    } else {
-        0
-    };
-    let status = if complete { "succeeded" } else { "partial" };
-    let result = sqlx::query_as("UPDATE scan_runs SET status=$2,files_seen=$3,files_changed=$4,files_missing=$5,finished_at=CURRENT_TIMESTAMP WHERE id=$1 RETURNING id,source_id,generation,status,files_seen,files_changed,files_missing,started_at,finished_at")
-        .bind(run_id).bind(status).bind(walked.files.len() as i32).bind(changed).bind(missing).fetch_one(&mut *tx).await.map_err(|_| MediaError::Unavailable)?;
-    sqlx::query("UPDATE media_sources SET status=$2,updated_at=CURRENT_TIMESTAMP WHERE id=$1")
-        .bind(source_id)
-        .bind(if complete { "online" } else { "error" })
-        .execute(&mut *tx)
-        .await
-        .map_err(|_| MediaError::Unavailable)?;
-    tx.commit().await.map_err(|_| MediaError::Unavailable)?;
-    Ok(result)
-}
-
-async fn finish_run(
-    pool: &PgPool,
-    id: Uuid,
-    status: &str,
-    seen: i32,
-    changed: i32,
-    missing: i32,
-    error: Option<&str>,
-) -> Result<(), MediaError> {
-    sqlx::query("UPDATE scan_runs SET status=$2,files_seen=$3,files_changed=$4,files_missing=$5,error_code=$6,finished_at=CURRENT_TIMESTAMP WHERE id=$1")
-        .bind(id).bind(status).bind(seen).bind(changed).bind(missing).bind(error).execute(pool).await.map_err(|_| MediaError::Unavailable)?;
-    Ok(())
-}
-
-fn walk_files(root: &Path) -> WalkResult {
-    let mut result = WalkResult {
-        complete: true,
-        ..Default::default()
-    };
-    let mut stack = vec![(root.to_path_buf(), 0usize)];
-    while let Some((dir, depth)) = stack.pop() {
-        if depth > MAX_DEPTH {
-            result.complete = false;
-            continue;
-        }
-        let entries = match fs::read_dir(&dir) {
-            Ok(v) => v,
-            Err(_) => {
-                result.complete = false;
-                continue;
-            }
-        };
-        for entry in entries {
-            if result.files.len() >= MAX_FILES {
-                result.complete = false;
-                break;
-            }
-            let entry = match entry {
-                Ok(v) => v,
-                Err(_) => {
-                    result.complete = false;
-                    continue;
-                }
-            };
-            let path = entry.path();
-            let meta = match fs::symlink_metadata(&path) {
-                Ok(v) => v,
-                Err(_) => {
-                    result.complete = false;
-                    continue;
-                }
-            };
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            if meta.is_dir() {
-                stack.push((path, depth + 1));
-                continue;
-            }
-            if !meta.is_file() {
-                continue;
-            }
-            let rel = match path.strip_prefix(root).ok().and_then(|v| v.to_str()) {
-                Some(v) if !v.is_empty() => v.replace('\\', "/"),
-                _ => {
-                    result.complete = false;
-                    continue;
-                }
-            };
-            let ext = path
-                .extension()
-                .and_then(|v| v.to_str())
-                .map(|v| v.to_ascii_lowercase());
-            let kind = match ext.as_deref() {
-                Some(
-                    "mp4" | "mkv" | "avi" | "mov" | "m4v" | "webm" | "ts" | "m2ts" | "mpg" | "mpeg"
-                    | "flv" | "wmv" | "3gp",
-                ) => "video",
-                Some("srt" | "ass" | "ssa" | "vtt") => "subtitle",
-                _ => continue,
-            };
-            let title = path
-                .file_stem()
-                .and_then(|v| v.to_str())
-                .map(str::to_owned)
-                .unwrap_or_else(|| "Untitled".into());
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|v| v.duration_since(UNIX_EPOCH).ok())
-                .map(|v| v.as_nanos().min(i64::MAX as u128) as i64)
-                .unwrap_or(0);
-            result.files.push(FileObservation {
-                relative_path: rel,
-                file_kind: kind,
-                title,
-                size_bytes: meta.len().min(i64::MAX as u64) as i64,
-                mtime_ns: mtime,
-            });
-        }
-    }
-    result
 }

@@ -144,6 +144,63 @@ async fn fail_retries_then_becomes_failed() {
 
 #[tokio::test]
 #[ignore = "需要专用 PostgreSQL 18，设置 TEST_DATABASE_URL"]
+async fn claim_kind_and_attempt_fencing_prevent_stale_completion() {
+    let pool = pool().await;
+    let first = tasks::enqueue(
+        &pool,
+        "media.scan",
+        json!({"run_id":"one"}),
+        None,
+        tasks::EnqueueOptions::default(),
+    )
+    .await
+    .unwrap();
+    tasks::enqueue(
+        &pool,
+        "other.kind",
+        json!({}),
+        None,
+        tasks::EnqueueOptions::default(),
+    )
+    .await
+    .unwrap();
+    let claimed = tasks::claim_kind(
+        &pool,
+        "media.scan",
+        "same-worker",
+        Duration::from_millis(80),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(claimed.id, first.id);
+    assert_eq!(claimed.attempts, 1);
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let reclaimed = tasks::claim_kind(&pool, "media.scan", "same-worker", Duration::from_secs(10))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reclaimed.id, first.id);
+    assert_eq!(reclaimed.attempts, 2);
+    assert!(
+        !tasks::complete_attempt(&pool, first.id, "same-worker", 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        tasks::complete_attempt(&pool, first.id, "same-worker", 2)
+            .await
+            .unwrap()
+    );
+    let other = tasks::claim_kind(&pool, "media.scan", "same-worker", Duration::from_secs(10))
+        .await
+        .unwrap();
+    assert!(other.is_none(), "media worker must not claim other kinds");
+    pool.close().await;
+}
+
+#[tokio::test]
+#[ignore = "需要专用 PostgreSQL 18，设置 TEST_DATABASE_URL"]
 async fn concurrent_claim_returns_each_task_once() {
     let pool = pool().await;
     for index in 0..4 {

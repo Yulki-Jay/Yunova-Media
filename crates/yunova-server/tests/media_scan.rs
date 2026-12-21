@@ -3,9 +3,10 @@ use std::{fs, time::Duration};
 use axum::{body::Body, http::Request};
 use serde_json::Value;
 use sqlx::{PgPool, postgres::PgPoolOptions};
+use tokio::sync::watch;
 use tower::ServiceExt;
 use uuid::Uuid;
-use yunova_server::{AppState, auth, db, router};
+use yunova_server::{AppState, auth, db, router, worker};
 
 async fn pool() -> PgPool {
     let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL required");
@@ -59,6 +60,12 @@ async fn http(
         .unwrap();
     let status = response.status();
     (status, response_json(response).await)
+}
+
+async fn start_worker(pool: &PgPool) -> (watch::Sender<bool>, tokio::task::JoinHandle<()>) {
+    let (stop_tx, stop_rx) = watch::channel(false);
+    let handle = tokio::spawn(worker::scan::run(pool.clone(), stop_rx));
+    (stop_tx, handle)
 }
 
 async fn admin(pool: &PgPool) -> (Uuid, String) {
@@ -126,6 +133,7 @@ async fn local_scan_is_incremental_and_does_not_follow_symlinks() {
         pool: pool.clone(),
         health_timeout: Duration::from_millis(200),
     });
+    let (worker_stop, worker_handle) = start_worker(&pool).await;
     let (status, source) = http(
         &app,
         "POST",
@@ -201,6 +209,8 @@ async fn local_scan_is_incremental_and_does_not_follow_symlinks() {
     assert_eq!(missing, 1);
     fs::remove_dir_all(&root).unwrap();
     fs::remove_file(outside).unwrap();
+    let _ = worker_stop.send(true);
+    worker_handle.await.unwrap();
     pool.close().await;
 }
 
@@ -216,6 +226,7 @@ async fn offline_source_does_not_mark_missing() {
         pool: pool.clone(),
         health_timeout: Duration::from_millis(200),
     });
+    let (worker_stop, worker_handle) = start_worker(&pool).await;
     let (_, source) = http(
         &app,
         "POST",
@@ -275,5 +286,7 @@ async fn offline_source_does_not_mark_missing() {
     .await
     .unwrap();
     assert_eq!(missing, 0);
+    let _ = worker_stop.send(true);
+    worker_handle.await.unwrap();
     pool.close().await;
 }

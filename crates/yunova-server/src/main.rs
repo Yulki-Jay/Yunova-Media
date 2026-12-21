@@ -2,8 +2,9 @@ mod probe;
 
 use std::{io::Read, process::ExitCode, time::Duration};
 
+use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
-use yunova_server::{AppState, auth, config::Config, db, router};
+use yunova_server::{AppState, auth, config::Config, db, router, worker};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -76,6 +77,10 @@ async fn run() -> Result<(), &'static str> {
         health_timeout: config.health_timeout,
     });
     tracing::info!(%address, "HTTP 服务已启动");
+    let (worker_stop_tx, worker_stop_rx) = watch::channel(false);
+    let worker_pool = pool.clone();
+    let worker_task =
+        tokio::spawn(async move { worker::scan::run(worker_pool, worker_stop_rx).await });
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
     let server = axum::serve(listener, app).with_graceful_shutdown(async {
         let _ = stop_rx.await;
@@ -94,6 +99,13 @@ async fn run() -> Result<(), &'static str> {
                 Err(_) => tracing::warn!("HTTP 优雅关闭超时，终止剩余连接"),
             }
         }
+    }
+    let _ = worker_stop_tx.send(true);
+    if tokio::time::timeout(Duration::from_secs(5), worker_task)
+        .await
+        .is_err()
+    {
+        tracing::warn!("扫描 worker 关闭超时");
     }
     // 若 SQL 仍未返回，连接池关闭同样有界。
     if tokio::time::timeout(Duration::from_secs(2), pool.close())
