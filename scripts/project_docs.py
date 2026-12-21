@@ -217,14 +217,32 @@ def check_commits(root: Path, base: str) -> list[str]:
             errors.append(f'{sha[:8]}: 提交摘要缺少 YM 编号')
             continue
         paths = git(root, 'diff-tree', '--root', '--no-commit-id', '--name-only', '-r', sha).splitlines()
-        generated_only = bool(paths) and set(paths).issubset({'CHANGELOG.md', 'docs/status.md'})
         for identifier in ids:
             feature_path = f'docs/features/{identifier}.md'
             if feature_path in paths:
                 continue
-            # 索引重建是功能提交后的独立派生提交；它只能改自动生成文件，
-            # 并且对应功能记录必须已经存在，避免放宽普通功能提交门禁。
-            if generated_only and (root / feature_path).is_file():
+            docs_only = bool(paths) and all(
+                path in {'CHANGELOG.md', 'README.md'} or path.startswith('docs/')
+                for path in paths
+            )
+            new_feature_paths = [path for path in paths
+                                 if re.fullmatch(r'docs/features/YM-\d{3,}\.md', path)]
+            new_feature_ids = set()
+            for added_path in new_feature_paths:
+                result = subprocess.run(
+                    ['git', '-C', str(root), 'diff-tree', '--root', '--no-commit-id',
+                     '--diff-filter=A', '--name-only', '-r', sha, '--', added_path],
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, check=False)
+                if result.returncode == 0 and added_path in result.stdout.splitlines():
+                    new_feature_ids.add(added_path)
+            # 后续文档/交接修订可引用 parent tree 已有的功能记录；混入代码仍须同次提交功能记录。
+            prior_path = subprocess.run(
+                ['git', '-C', str(root), 'cat-file', '-e', f'{sha}^:{feature_path}'],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            # 文档-only 提交可以更新既有记录/交接；不得同时添加任何新功能记录，
+            # 即便它与生成索引/另一功能编号不同。
+            if docs_only and prior_path.returncode == 0 and not new_feature_ids:
                 continue
             errors.append(f'{sha[:8]}: 缺少同次提交的 {identifier} 功能记录')
     return errors
