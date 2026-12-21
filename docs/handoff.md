@@ -4,7 +4,7 @@
 
 - 日期：2026-12-21
 - 阶段：M0；YM-001 已通过，YM-003 静态清单工具已通过，YM-009 本地门禁修复已通过，YM-002 仍因容器 daemon 未验证而保持开发中；YM-004 迁移与持久任务队列已通过本地/真实 PostgreSQL 测试；YM-005 本地身份基础已实现，目标 Emby 互通待验证。初始仓库仅含 `CLAUDE.md` 与 `docs/yunova-media.md`，现已增加可运行 Rust 服务、Emby 清单工具和工程检查。
-- 当前 YM：YM-008 已集成 session-order progress、短期 stream grant、持久 media probe 和 Emby PlaybackInfo 候选；YM-006/012 已集成本地 scan 和 Probe workers；YM-011 已接入 Web 登录、列表、受控 video route、进度与续播 API。M1 真正浏览器起播/seek/字幕和 Emby 4.10.3.0 差分仍未验证。
+- 当前 YM：YM-008 已集成 session-order progress、短期 stream grant、持久 media probe、PlaybackInfo 与 Emby check-in/PlayedItems 候选；YM-006/012 已集成本地 scan 和 Probe workers；YM-011 已接入 Web 登录、列表、受控 video route、进度与续播 API。M1 真正浏览器起播/seek/字幕和 Emby 4.10.3.0 差分仍未验证。
 - Emby：目标 4.10.3.0；公开静态规格 4.1.1.0 仅作 YM-003 清单种子，仍无真实目标实例，不把静态文档视作目标服务器实测。
 - 环境：Rust 1.100.1 与独立 PostgreSQL 18.7 已验证；Docker CLI/Compose 存在但 daemon socket 权限拒绝，容器启动和卷恢复待验证；PATH 没有 FFprobe、pnpm/Corepack 或 Chromium；Probe parser/unavailable path 已测，但真实 FFprobe scan 和浏览器端实际解码/起播仍待具备工具与样片。
 
@@ -15,3 +15,10 @@
 ## 下一步
 
 YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL 18.7 smoke（停库/恢复/退出/脱敏）和 Compose 配置解析；容器 daemon 恢复前保留容器部署为待验证。YM-006/012 PostgreSQL 18.7 集成覆盖初扫/字幕/视频、删除标 missing、symlink 排除、root offline 不标 missing、按 kind 领取、attempt fencing 和失败恢复；扫描 API 只在事务中登记 scan run/task，由主服务 workers 处理本地扫描和持久 Probe。YM-008 另有 PlaybackInfo candidate 和 codec-gated direct play metadata。YM-003 已集成并通过 17 项静态契约测试。YM-004 已在独立 PostgreSQL 18.7 上通过 4 项任务队列集成测试及 YM-002 ready 测试；`sqlx::migrate!` 和 `_sqlx_migrations` 已真实验证。YM-009 已通过 15 项工程工具测试，锚点和 PR 检查修复待 GitHub Actions 云端运行验证。YM-004 已集成至 `81415db0814e78206c2bd04ad2132a0a1815caec` 并核验远端；旧文档 CI run `50772726370` 成功。YM-010 云端 run `50776633778`（head `b59138d`）文档、Rust 和数据库 job 全部成功。YM-005 首次 CI run `50777195462` 因功能记录状态字段带附加文案未通过；已在提交 `940da71e1d0e611edc9d52551a346537f1177682` 修复，本地文档工具测试通过且云端文档 job `50778800969` 成功。YM-005 对应代码在 `663658ebb3b28bffa3674bfb607c38cfc55f84f1`（状态修复后的分支头 `940da71e...`），真实 PG18.7 auth 2/2、task queue 4/4、readiness 1/1 和 HTTP discovery/login/protected read/logout/revoked-token 401 已在本地专用临时实例验证；目标 Emby 和第三方客户端仍未测。集成后需运行完整云端 CI、再开始 YM-006。
+
+### YM-008 当前增量（2026-12-21）
+
+- Emby `PlaybackInfo` 的 `PlaySessionId` 使用 opaque wire id 到 Yunova session 的 server/user/device scoped 映射；`SessionId` 不被当作 playback session UUID。仅 PlaybackInfo `IsPlayback` 请求建立会话，GET 要求显式且只能是当前认证用户的 `UserId`。
+- `Sessions/Playing`, `Progress`, `Stopped` 与 `PlayedItems`/Unplayed 接口已实现候选路径，完成同一事务的进度、会话、已看与 grant revoke 写入；新 migration 为 `0009_emby_playback_checkins.sql`。
+- 新增 PostgreSQL 集成测试覆盖 Playing/Progress/Stopped、PlayedItems/Unplayed、跨用户/跨设备 alias 隔离、未知 alias/source 拒绝和 stop revoke。专用 PostgreSQL 18.7 完整忽略测试通过：auth 2、readiness 1、media 2、playback 2、check-in 1、PlaybackInfo 1、task queue 5。Rust fmt/clippy/test 与项目工具/Emby contract 静态测试也通过。
+- Emby matrix 通过 `docs/api/emby/implementations.json` 记录 7 项本地候选证据；状态仍为“候选实现（目标版本待核验）”，不表示目标 4.10.3.0 实测或兼容通过。其余操作仍照实记录未实现。

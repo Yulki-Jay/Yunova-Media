@@ -11775,18 +11775,18 @@
       "documentation_gaps": [
         "引用的响应/请求体须结合 components 核对；不自动展开"
       ],
-      "environment": null,
-      "evidence": null,
+      "environment": "本地 PostgreSQL 18.7 集成测试",
+      "evidence": "在认证用户和 server 范围内清除 PlayedItems",
       "formats": [
         "application/json",
         "application/xml"
       ],
-      "implementation": null,
+      "implementation": "crates/yunova-server/src/playback/checkin.rs::mark_unplayed",
       "method": "DELETE",
-      "negative_test": null,
+      "negative_test": "crates/yunova-server/tests/playback_checkin.rs：用户和媒体项目 server scope",
       "operationId": "deleteUsersByUseridPlayeditemsById",
       "path": "/Users/{UserId}/PlayedItems/{Id}",
-      "positive_test": null,
+      "positive_test": "crates/yunova-server/tests/playback_checkin.rs：Unplayed 响应",
       "schema_refs": [
         "#/components/responses/400",
         "#/components/responses/401",
@@ -11873,8 +11873,8 @@
       "source_path_item": {
         "summary": "Marks an item as played"
       },
-      "status": "未实现",
-      "ym": null
+      "status": "候选实现（目标版本待核验）",
+      "ym": "YM-008"
     },
     "DELETE /Users/{UserId}/PlayingItems/{Id}": {
       "conditions": "静态种子；权限、授权、插件、平台及参数组合待目标实例核对",
@@ -30410,18 +30410,18 @@
       "documentation_gaps": [
         "引用的响应/请求体须结合 components 核对；不自动展开"
       ],
-      "environment": null,
-      "evidence": null,
+      "environment": "本地 PostgreSQL 18.7 集成测试",
+      "evidence": "GET 返回片源但不创建会话；POST 仅在 IsPlayback 且能力允许时创建 alias",
       "formats": [
         "application/json",
         "application/xml"
       ],
-      "implementation": null,
+      "implementation": "crates/yunova-server/src/playback/info.rs::emby_get_playback_info",
       "method": "GET",
-      "negative_test": null,
+      "negative_test": "crates/yunova-server/tests/playback_info.rs：能力不兼容、UserId 越权和缺失参数",
       "operationId": "getItemsByIdPlaybackinfo",
       "path": "/Items/{Id}/PlaybackInfo",
-      "positive_test": null,
+      "positive_test": "crates/yunova-server/tests/playback_info.rs：GET 要求 UserId；playback_checkin.rs：opaque 映射",
       "schema_refs": [
         "#/components/responses/400",
         "#/components/responses/401",
@@ -30504,8 +30504,8 @@
       "source_path_item": {
         "summary": "Gets live playback media info for an item"
       },
-      "status": "未实现",
-      "ym": null
+      "status": "候选实现（目标版本待核验）",
+      "ym": "YM-008"
     },
     "GET /Items/{Id}/RemoteImages": {
       "conditions": "静态种子；权限、授权、插件、平台及参数组合待目标实例核对",
@@ -72510,18 +72510,18 @@
       "documentation_gaps": [
         "引用的响应/请求体须结合 components 核对；不自动展开"
       ],
-      "environment": null,
-      "evidence": null,
+      "environment": "本地 PostgreSQL 18.7 集成测试",
+      "evidence": "返回片源、runtime ticks、媒体流与直放候选信息",
       "formats": [
         "application/json",
         "application/xml"
       ],
-      "implementation": null,
+      "implementation": "crates/yunova-server/src/playback/info.rs::emby_post_playback_info",
       "method": "POST",
-      "negative_test": null,
+      "negative_test": "crates/yunova-server/tests/playback_info.rs：不兼容能力返回错误码",
       "operationId": "postItemsByIdPlaybackinfo",
       "path": "/Items/{Id}/PlaybackInfo",
-      "positive_test": null,
+      "positive_test": "crates/yunova-server/tests/playback_info.rs：直放响应字段",
       "schema_refs": [
         "#/components/responses/400",
         "#/components/responses/401",
@@ -72610,8 +72610,8 @@
       "source_path_item": {
         "summary": "Gets live playback media info for an item"
       },
-      "status": "未实现",
-      "ym": null
+      "status": "候选实现（目标版本待核验）",
+      "ym": "YM-008"
     },
     "POST /Items/{Id}/Refresh": {
       "conditions": "静态种子；权限、授权、插件、平台及参数组合待目标实例核对",
@@ -76454,18 +76454,18 @@
       "documentation_gaps": [
         "引用的响应/请求体须结合 components 核对；不自动展开"
       ],
-      "environment": null,
-      "evidence": null,
+      "environment": "本地 PostgreSQL 18.7 集成测试",
+      "evidence": "opaque PlaySessionId 仅在认证的 server/user/device 范围内解析",
       "formats": [
         "application/json",
         "application/xml"
       ],
-      "implementation": null,
+      "implementation": "crates/yunova-server/src/playback/checkin.rs::start",
       "method": "POST",
-      "negative_test": null,
+      "negative_test": "crates/yunova-server/tests/playback_checkin.rs：未知 alias、跨用户/设备及片源不匹配拒绝",
       "operationId": "postSessionsPlaying",
       "path": "/Sessions/Playing",
-      "positive_test": null,
+      "positive_test": "crates/yunova-server/tests/playback_checkin.rs：Playing 建立检查",
       "schema_refs": [
         "#/components/responses/400",
         "#/components/responses/401",
@@ -76534,8 +76534,8 @@
       "source_path_item": {
         "summary": "Reports playback has started within a session"
       },
-      "status": "未实现",
-      "ym": null
+      "status": "候选实现（目标版本待核验）",
+      "ym": "YM-008"
     },
     "POST /Sessions/Playing/Ping": {
       "conditions": "静态种子；权限、授权、插件、平台及参数组合待目标实例核对",
@@ -76617,18 +76617,18 @@
       "documentation_gaps": [
         "引用的响应/请求体须结合 components 核对；不自动展开"
       ],
-      "environment": null,
-      "evidence": null,
+      "environment": "本地 PostgreSQL 18.7 集成测试",
+      "evidence": "position/duration ticks 转换为毫秒进度持久化",
       "formats": [
         "application/json",
         "application/xml"
       ],
-      "implementation": null,
+      "implementation": "crates/yunova-server/src/playback/checkin.rs::progress",
       "method": "POST",
-      "negative_test": null,
+      "negative_test": "crates/yunova-server/tests/playback_checkin.rs：未知 alias、跨用户/设备及片源不匹配拒绝",
       "operationId": "postSessionsPlayingProgress",
       "path": "/Sessions/Playing/Progress",
-      "positive_test": null,
+      "positive_test": "crates/yunova-server/tests/playback_checkin.rs：进度持久化与 ticks 单位转换",
       "schema_refs": [
         "#/components/responses/400",
         "#/components/responses/401",
@@ -76697,26 +76697,26 @@
       "source_path_item": {
         "summary": "Reports playback progress within a session"
       },
-      "status": "未实现",
-      "ym": null
+      "status": "候选实现（目标版本待核验）",
+      "ym": "YM-008"
     },
     "POST /Sessions/Playing/Stopped": {
       "conditions": "静态种子；权限、授权、插件、平台及参数组合待目标实例核对",
       "documentation_gaps": [
         "引用的响应/请求体须结合 components 核对；不自动展开"
       ],
-      "environment": null,
-      "evidence": null,
+      "environment": "本地 PostgreSQL 18.7 集成测试",
+      "evidence": "会话完成、进度与 stream grant 撤销在同一事务内更新",
       "formats": [
         "application/json",
         "application/xml"
       ],
-      "implementation": null,
+      "implementation": "crates/yunova-server/src/playback/checkin.rs::stop",
       "method": "POST",
-      "negative_test": null,
+      "negative_test": "crates/yunova-server/tests/playback_checkin.rs：停止后不可恢复旧 alias",
       "operationId": "postSessionsPlayingStopped",
       "path": "/Sessions/Playing/Stopped",
-      "positive_test": null,
+      "positive_test": "crates/yunova-server/tests/playback_checkin.rs：停止会话和 grant 撤销",
       "schema_refs": [
         "#/components/responses/400",
         "#/components/responses/401",
@@ -76785,8 +76785,8 @@
       "source_path_item": {
         "summary": "Reports playback has stopped within a session"
       },
-      "status": "未实现",
-      "ym": null
+      "status": "候选实现（目标版本待核验）",
+      "ym": "YM-008"
     },
     "POST /Sessions/{Id}/Command": {
       "conditions": "静态种子；权限、授权、插件、平台及参数组合待目标实例核对",
@@ -80333,18 +80333,18 @@
       "documentation_gaps": [
         "引用的响应/请求体须结合 components 核对；不自动展开"
       ],
-      "environment": null,
-      "evidence": null,
+      "environment": "本地 PostgreSQL 18.7 集成测试",
+      "evidence": "DatePlayed 按 yyyyMMddHHmmss 解析；目标版本时区语义待核验",
       "formats": [
         "application/json",
         "application/xml"
       ],
-      "implementation": null,
+      "implementation": "crates/yunova-server/src/playback/checkin.rs::mark_played",
       "method": "POST",
-      "negative_test": null,
+      "negative_test": "crates/yunova-server/tests/playback_checkin.rs：无效日期与越权字段拒绝",
       "operationId": "postUsersByUseridPlayeditemsById",
       "path": "/Users/{UserId}/PlayedItems/{Id}",
-      "positive_test": null,
+      "positive_test": "crates/yunova-server/tests/playback_checkin.rs：PlayedItems 与 DatePlayed 响应",
       "schema_refs": [
         "#/components/responses/400",
         "#/components/responses/401",
@@ -80440,8 +80440,8 @@
       "source_path_item": {
         "summary": "Marks an item as played"
       },
-      "status": "未实现",
-      "ym": null
+      "status": "候选实现（目标版本待核验）",
+      "ym": "YM-008"
     },
     "POST /Users/{UserId}/PlayingItems/{Id}": {
       "conditions": "静态种子；权限、授权、插件、平台及参数组合待目标实例核对",

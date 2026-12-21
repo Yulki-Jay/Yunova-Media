@@ -58,6 +58,40 @@ async fn emby_playback_info_returns_only_negotiated_known_source() {
         pool: pool.clone(),
         health_timeout: Duration::from_millis(200),
     });
+    let get_without_user = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/Items/{item}/PlaybackInfo"))
+                .header("X-Emby-Token", &token)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_without_user.status(), StatusCode::BAD_REQUEST);
+    let get_with_user = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/Items/{item}/PlaybackInfo?UserId={uid}"))
+                .header("X-Emby-Token", &token)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_with_user.status(), StatusCode::OK);
+    let get_body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(get_with_user.into_body(), 16 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(get_body["PlaySessionId"], Value::Null);
+
     let response = app
         .clone()
         .oneshot(
@@ -91,6 +125,24 @@ async fn emby_playback_info_returns_only_negotiated_known_source() {
             .len(),
         2
     );
+    assert_eq!(value["PlaySessionId"], Value::Null);
+    let sessions_before: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM playback_sessions WHERE server_id=$1 AND user_id=$2",
+    )
+    .bind(server.id)
+    .bind(uid)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(sessions_before, 0);
+    let no_direct = app.clone().oneshot(Request::builder().method("POST").uri(format!("/Items/{item}/PlaybackInfo")).header("X-Emby-Token",&token).header("Content-Type","application/json").body(Body::from(serde_json::json!({"EnableDirectPlay":false,"EnableDirectStream":false,"EnableTranscoding":false,"IsPlayback":true}).to_string())).unwrap()).await.unwrap();
+    let no_direct_body: Value = serde_json::from_slice(
+        &axum::body::to_bytes(no_direct.into_body(), 16 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(no_direct_body["ErrorCode"], "NoCompatibleStream");
     let incompatible=app.clone().oneshot(Request::builder().method("POST").uri(format!("/Items/{item}/PlaybackInfo")).header("X-Emby-Token",&token).header("Content-Type","application/json").body(Body::from(serde_json::json!({"EnableDirectPlay":false,"EnableDirectStream":false,"EnableTranscoding":false}).to_string())).unwrap()).await.unwrap();
     let value: Value = serde_json::from_slice(
         &axum::body::to_bytes(incompatible.into_body(), 16 * 1024)

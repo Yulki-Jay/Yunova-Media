@@ -78,6 +78,7 @@ pub fn emby_routes() -> Router<AppState> {
 
 #[derive(Debug, FromRow)]
 struct Source {
+    item_id: Uuid,
     version_id: Uuid,
     relative_path: String,
     canonical_root: String,
@@ -135,16 +136,17 @@ async fn emby_get_playback_info(
         .get("UserId")
         .map(|value| Uuid::parse_str(value).map_err(|_| AuthError::BadRequest))
         .transpose()?;
-    if requested.is_some_and(|user_id| user_id != context.user_id) && !context.is_admin {
+    let requested = requested.ok_or(AuthError::BadRequest)?;
+    if requested != context.user_id {
         return Err(AuthError::Forbidden);
     }
     let target = AuthContext {
-        user_id: requested.unwrap_or(context.user_id),
+        user_id: requested,
         ..context.clone()
     };
     let source = select_source(&state.pool, &target, item_id, None).await?;
     let _slot = acquire_slot().await?;
-    emby_response(source).await
+    emby_response(&state.pool, &target, source, false).await
 }
 
 async fn emby_post_playback_info(
@@ -167,7 +169,6 @@ async fn emby_post_playback_info(
     if request
         .user_id
         .is_some_and(|user_id| user_id != context.user_id)
-        && !context.is_admin
     {
         return Err(AuthError::Forbidden);
     }
@@ -178,27 +179,54 @@ async fn emby_post_playback_info(
     let source = select_source(&state.pool, &target, item_id, request.media_source_id).await?;
     let _slot = acquire_slot().await?;
     let direct_play = request.enable_direct_play && supports_direct_play(&source);
-    let is_playback = request.is_playback;
-    if direct_play && request.enable_direct_stream && is_playback {
-        return emby_response(source).await;
+    let direct_stream = request.enable_direct_stream && supports_direct_play(&source);
+    if direct_play || direct_stream {
+        return emby_response(&state.pool, &target, source, request.is_playback).await;
     }
     if request.enable_transcoding || request.auto_open_live_stream {
         return Ok(response(
-            json!({"ErrorCode":"NoCompatibleStream","MediaSources":[],"PlaySessionId":Uuid::new_v4()}),
+            json!({"ErrorCode":"NoCompatibleStream","MediaSources":[],"PlaySessionId":null}),
             StatusCode::OK,
         ));
     }
-    if direct_play {
-        emby_response(source).await
-    } else {
-        Ok(response(
-            json!({"ErrorCode":"NoCompatibleStream","MediaSources":[],"PlaySessionId":Uuid::new_v4()}),
-            StatusCode::OK,
-        ))
-    }
+    Ok(response(
+        json!({"ErrorCode":"NoCompatibleStream","MediaSources":[],"PlaySessionId":null}),
+        StatusCode::OK,
+    ))
 }
 
-async fn emby_response(source: Source) -> Result<Response, AuthError> {
+async fn emby_response(
+    pool: &PgPool,
+    context: &AuthContext,
+    source: Source,
+    create_session: bool,
+) -> Result<Response, AuthError> {
+    let play_session_id = create_session.then(|| Uuid::new_v4().to_string());
+    if let Some(play_session_id) = play_session_id.as_deref() {
+        let session_id = Uuid::new_v4();
+        let mut tx = pool.begin().await.map_err(|_| AuthError::Unavailable)?;
+        sqlx::query("INSERT INTO playback_sessions(id,server_id,user_id,device_id,item_id,version_id,duration_ms) VALUES($1,$2,$3,$4,$5,$6,$7)")
+        .bind(session_id)
+        .bind(context.server_id)
+        .bind(context.user_id)
+        .bind(context.device_id)
+        .bind(source.item_id)
+        .bind(source.version_id)
+        .bind(source.duration_ms.unwrap_or(0))
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+        sqlx::query("INSERT INTO playback_session_aliases(server_id,user_id,device_id,play_session_id,session_id) VALUES($1,$2,$3,$4,$5)")
+            .bind(context.server_id)
+            .bind(context.user_id)
+            .bind(context.device_id)
+            .bind(play_session_id)
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| AuthError::Unavailable)?;
+        tx.commit().await.map_err(|_| AuthError::Unavailable)?;
+    }
     let path = PathBuf::from(&source.canonical_root).join(&source.relative_path);
     let mut streams = Vec::new();
     if let Some(codec) = source.video_codec.as_ref() {
@@ -210,7 +238,7 @@ async fn emby_response(source: Source) -> Result<Response, AuthError> {
     let direct = supports_direct_play(&source);
     let uri = format!("/api/v1/playback/stream/{}", source.version_id);
     Ok(response(
-        json!({"MediaSources":[{"Id":source.version_id,"Path":uri,"Protocol":"Http","EncoderProtocol":"Http","Type":"Default","Name":path.file_name().and_then(|v|v.to_str()).unwrap_or("Media"),"Container":path.extension().and_then(|value|value.to_str()).unwrap_or(""),"Formats":[path.extension().and_then(|value|value.to_str()).unwrap_or("")],"Size":source.size_bytes,"RunTimeTicks":source.duration_ms.unwrap_or(0).saturating_mul(10_000),"IsRemote":false,"DefaultAudioStreamIndex":if source.audio_codec.is_some(){Some(0)}else{None},"DefaultSubtitleStreamIndex":null,"SupportsDirectPlay":direct,"SupportsDirectStream":true,"SupportsTranscoding":false,"MediaStreams":streams}],"PlaySessionId":Uuid::new_v4()}),
+        json!({"MediaSources":[{"Id":source.version_id,"Path":uri,"Protocol":"Http","EncoderProtocol":"Http","Type":"Default","Name":path.file_name().and_then(|v|v.to_str()).unwrap_or("Media"),"Container":path.extension().and_then(|value|value.to_str()).unwrap_or(""),"Formats":[path.extension().and_then(|value|value.to_str()).unwrap_or("")],"Size":source.size_bytes,"RunTimeTicks":source.duration_ms.unwrap_or(0).saturating_mul(10_000),"IsRemote":false,"DefaultAudioStreamIndex":if source.audio_codec.is_some(){Some(0)}else{None},"DefaultSubtitleStreamIndex":null,"SupportsDirectPlay":direct,"SupportsDirectStream":true,"SupportsTranscoding":false,"MediaStreams":streams}],"PlaySessionId":play_session_id}),
         StatusCode::OK,
     ))
 }
@@ -221,6 +249,7 @@ mod tests {
     #[test]
     fn direct_play_requires_known_compatible_codecs() {
         let make = |video: Option<&str>, audio: Option<&str>| Source {
+            item_id: Uuid::nil(),
             version_id: Uuid::nil(),
             relative_path: String::new(),
             canonical_root: String::new(),

@@ -1,0 +1,65 @@
+{
+  "GET /Items/{Id}/PlaybackInfo": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-008",
+    "implementation": "crates/yunova-server/src/playback/info.rs::emby_get_playback_info",
+    "positive_test": "crates/yunova-server/tests/playback_info.rs：GET 要求 UserId；playback_checkin.rs：opaque 映射",
+    "negative_test": "crates/yunova-server/tests/playback_info.rs：能力不兼容、UserId 越权和缺失参数",
+    "environment": "本地 PostgreSQL 18.7 集成测试",
+    "evidence": "GET 返回片源但不创建会话；POST 仅在 IsPlayback 且能力允许时创建 alias"
+  },
+  "POST /Items/{Id}/PlaybackInfo": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-008",
+    "implementation": "crates/yunova-server/src/playback/info.rs::emby_post_playback_info",
+    "positive_test": "crates/yunova-server/tests/playback_info.rs：直放响应字段",
+    "negative_test": "crates/yunova-server/tests/playback_info.rs：不兼容能力返回错误码",
+    "environment": "本地 PostgreSQL 18.7 集成测试",
+    "evidence": "返回片源、runtime ticks、媒体流与直放候选信息"
+  },
+  "POST /Sessions/Playing": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-008",
+    "implementation": "crates/yunova-server/src/playback/checkin.rs::start",
+    "positive_test": "crates/yunova-server/tests/playback_checkin.rs：Playing 建立检查",
+    "negative_test": "crates/yunova-server/tests/playback_checkin.rs：未知 alias、跨用户/设备及片源不匹配拒绝",
+    "environment": "本地 PostgreSQL 18.7 集成测试",
+    "evidence": "opaque PlaySessionId 仅在认证的 server/user/device 范围内解析"
+  },
+  "POST /Sessions/Playing/Progress": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-008",
+    "implementation": "crates/yunova-server/src/playback/checkin.rs::progress",
+    "positive_test": "crates/yunova-server/tests/playback_checkin.rs：进度持久化与 ticks 单位转换",
+    "negative_test": "crates/yunova-server/tests/playback_checkin.rs：未知 alias、跨用户/设备及片源不匹配拒绝",
+    "environment": "本地 PostgreSQL 18.7 集成测试",
+    "evidence": "position/duration ticks 转换为毫秒进度持久化"
+  },
+  "POST /Sessions/Playing/Stopped": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-008",
+    "implementation": "crates/yunova-server/src/playback/checkin.rs::stop",
+    "positive_test": "crates/yunova-server/tests/playback_checkin.rs：停止会话和 grant 撤销",
+    "negative_test": "crates/yunova-server/tests/playback_checkin.rs：停止后不可恢复旧 alias",
+    "environment": "本地 PostgreSQL 18.7 集成测试",
+    "evidence": "会话完成、进度与 stream grant 撤销在同一事务内更新"
+  },
+  "DELETE /Users/{UserId}/PlayedItems/{Id}": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-008",
+    "implementation": "crates/yunova-server/src/playback/checkin.rs::mark_unplayed",
+    "positive_test": "crates/yunova-server/tests/playback_checkin.rs：Unplayed 响应",
+    "negative_test": "crates/yunova-server/tests/playback_checkin.rs：用户和媒体项目 server scope",
+    "environment": "本地 PostgreSQL 18.7 集成测试",
+    "evidence": "在认证用户和 server 范围内清除 PlayedItems"
+  },
+  "POST /Users/{UserId}/PlayedItems/{Id}": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-008",
+    "implementation": "crates/yunova-server/src/playback/checkin.rs::mark_played",
+    "positive_test": "crates/yunova-server/tests/playback_checkin.rs：PlayedItems 与 DatePlayed 响应",
+    "negative_test": "crates/yunova-server/tests/playback_checkin.rs：无效日期与越权字段拒绝",
+    "environment": "本地 PostgreSQL 18.7 集成测试",
+    "evidence": "DatePlayed 按 yyyyMMddHHmmss 解析；目标版本时区语义待核验"
+  }
+}

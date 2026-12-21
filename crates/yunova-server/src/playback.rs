@@ -1,4 +1,5 @@
 //! Playback session, stream and PlaybackInfo routes.
+pub(crate) mod checkin;
 pub(crate) mod info;
 pub mod worker;
 
@@ -106,6 +107,7 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         .merge(info::versioned_routes())
         .merge(info::emby_routes())
+        .merge(checkin::emby_routes())
         .route("/api/v1/playback/sessions", post(start_session))
         .route(
             "/api/v1/playback/sessions/{id}/progress",

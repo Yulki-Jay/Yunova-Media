@@ -140,6 +140,25 @@ class ContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             contract.load_json(path)
 
+    def test_candidate_implementation_records_render_without_claiming_target_pass(self):
+        key = 'GET /Items/{Id}'
+        record = {
+            'status': '候选实现（目标版本待核验）', 'ym': 'YM-008',
+            'implementation': 'src/playback/info.rs', 'positive_test': 'test-positive',
+            'negative_test': 'test-negative', 'environment': 'PostgreSQL 18.7',
+            'evidence': 'local integration evidence'
+        }
+        outputs = contract.render(fixture(), source(self.raw), {key: record})
+        self.assertIn('1 项有本地候选实现记录', outputs['matrix.md'])
+        self.assertIn('候选实现（目标版本待核验）', outputs['matrix.md'])
+        self.assertIn('目标 Emby 目标版本实测通过 0', outputs['acceptance.md'])
+        manifest = json.loads(outputs['manifest.json'])
+        self.assertEqual(manifest['operations'][key]['ym'], 'YM-008')
+        with self.assertRaisesRegex(ValueError, '未知 HTTP 操作'):
+            contract.render(fixture(), source(self.raw), {'GET /missing': record})
+        with self.assertRaisesRegex(ValueError, '证据字段'):
+            contract.render(fixture(), source(self.raw), {key: {**record, 'evidence': ''}})
+
     def test_rebuild_deterministic_and_check_read_only(self):
         first = contract.build(self.root)
         before = {name: (self.root / name).read_bytes() for name in contract.GENERATED}

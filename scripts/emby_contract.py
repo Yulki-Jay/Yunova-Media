@@ -168,18 +168,34 @@ def cell(value):
     return str(value).replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;').replace('|', '&#124;').replace('\r', ' ').replace('\n', ' ').replace('`', '&#96;')
 
 
-def render(spec, source):
+def render(spec, source, implementations=None):
     m = inventory(spec, source)
+    implementations = implementations or {}
+    for key, record in implementations.items():
+        if key not in m['operations']:
+            raise ValueError(f'实现记录引用未知 HTTP 操作: {key}')
+        if not isinstance(record, dict) or record.get('status') != '候选实现（目标版本待核验）':
+            raise ValueError(f'实现记录状态无效: {key}')
+        required = ('ym', 'implementation', 'positive_test', 'negative_test', 'environment', 'evidence')
+        if any(not isinstance(record.get(field), str) or not record[field].strip() for field in required):
+            raise ValueError(f'实现记录缺少有效证据字段: {key}')
+        m['operations'][key].update(record)
     n = m['seed_http_count']
+    candidate_count = len(implementations)
     preface = ('> 自动生成；执行 `python3 -I scripts/emby_contract.py rebuild` 重建，'
                '`python3 -I scripts/emby_contract.py check` 检查。不要手改生成文件。\n\n')
     matrix = '# Emby 逐项兼容矩阵\n\n' + preface
-    matrix += ('静态种子不是目标全量清单；所有项目均未实现、无运行证据。YM-003 仅负责清单工具，'
-               '不充当路由实现编号。条件性接口均保留，不因授权或环境缺失删除。\n\n'
+    matrix += (f'静态种子不是目标全量清单；{n} 项中 {candidate_count} 项有本地候选实现记录，其余未实现。'
+               '候选状态不表示目标版本通过。YM-003 仅负责清单工具，不充当路由实现编号。'
+               '条件性接口均保留，不因授权或环境缺失删除。\n\n'
                '| method/path | operationId | 条件 | 实现 YM/位置 | 正向/异常测试 | 环境/证据 | 状态 |\n'
                '| --- | --- | --- | --- | --- | --- | --- |\n')
     for key, op in m['operations'].items():
-        matrix += f'| {cell(key)} | {cell(op["operationId"] or "文档缺项")} | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |\n'
+        status = op.get('status', '未实现')
+        ym = f'{op["ym"]} / {op["implementation"]}' if op.get('implementation') else '未分配 / 无'
+        tests = f'{op["positive_test"]} / {op["negative_test"]}' if op.get('positive_test') else '无 / 无'
+        evidence = f'{op["environment"]} / {op["evidence"]}' if op.get('evidence') else '未运行 / 无'
+        matrix += f'| {cell(key)} | {cell(op["operationId"] or "文档缺项")} | 待目标实例核对 | {cell(ym)} | {cell(tests)} | {cell(evidence)} | {cell(status)} |\n'
     for title, section in [('WebSocket（非完整消息枚举）', 'websocket'), ('流媒体（非完整行为枚举）', 'streaming')]:
         matrix += f'\n## {title}\n\n| 标识 | 行为 | 方向 | 实现 YM/位置 | 正向/异常测试 | 环境/证据 | 状态 |\n| --- | --- | --- | --- | --- | --- | --- |\n'
         for row in m[section]['items']:
@@ -197,12 +213,13 @@ def render(spec, source):
             diff += f'| {cell(key)} | {cell("；".join(op["documentation_gaps"]))} |\n'
     acceptance = '# Emby 可重建验收报告\n\n' + preface
     acceptance += (f'- 采集日期：{source["collected_on"]}；来源：{source["url"]}\n'
+                   f'- 本地实现记录：静态种子 {n} 项中 {candidate_count} 项有本地候选实现和 PostgreSQL 18.7 测试；\n'
                    f'- 原始快照：[openapi-4.1.1.0.json]({source["snapshot"]})；SHA256：`{source["sha256"]}`\n'
                    f'- 种子：{cell(m["seed_version"])}，{m["seed_path_count"]} paths / {n} HTTP 操作。仅是静态清单数量。\n'
                    f'- 目标：{cell(m["target_version"])}；目标 HTTP、事件/命令、流媒体总数均未知，完整性未确认。\n'
-                   f'- 种子 HTTP：{n} 项未实现，实测通过 0；目标通过率不计算。\n'
+                   f'- 本地候选实现及测试：{candidate_count} 项；目标 Emby 目标版本实测通过 0，目标通过率不计算。\n'
                    '- WS：4 组待核对需求，实测通过 0，完整消息总数未知；流媒体：6 组待核对需求，实测通过 0，完整行为总数未知。组数不等同目标操作数。\n'
-                   '- 兼容性验收：未通过 / 受阻；缺少目标实例、Yunova 对应实现和至少两款独立第三方客户端真实互通。\n'
+                   '- 兼容性验收：未通过 / 受阻；缺少目标实例差分、全量剩余操作实现与至少两款独立第三方客户端真实互通。\n'
                    '- 未运行目标契约、真实播放、性能或客户端测试；没有模拟通过率，也没有本次回归结论。\n'
                    '- 本报告只反映静态输入。工具本身的真实测试、基准与执行环境见 [YM-003](../../features/YM-003.md)。\n\n'
                    '## 复验与后续门禁\n\n'
@@ -233,7 +250,11 @@ def build(root, check=False):
         raise ValueError('快照大小或 SHA256 不匹配')
     if spec.get('info', {}).get('version') != source['declared_version']:
         raise ValueError('种子声明版本不匹配')
-    outputs = render(spec, source)
+    implementations_path = root / 'implementations.json'
+    implementations = load_json(implementations_path)[0] if implementations_path.is_file() else {}
+    if not isinstance(implementations, dict):
+        raise ValueError('实现记录必须是 method/path 对象')
+    outputs = render(spec, source, implementations)
     stale = []
     for name, content in outputs.items():
         path = root / name
