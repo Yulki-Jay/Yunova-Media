@@ -1,0 +1,41 @@
+# 部署与运行
+
+## 本机运行（已验证）
+
+先安装并锁定 Rust 1.100.1（仓库根目录的 `rust-toolchain.toml`），准备 PostgreSQL 18。服务只读取 `DATABASE_URL`，不会自动创建数据库或迁移业务 schema：
+
+```bash
+export DATABASE_URL='postgresql://yunova:密码@127.0.0.1:5432/yunova?sslmode=disable'
+export YUNOVA_BIND='127.0.0.1:8096'
+PATH="$HOME/.cargo/bin:$PATH" cargo run -p yunova-server
+```
+
+端点：
+
+```bash
+curl -i http://127.0.0.1:8096/api/v1/health/live
+curl -i http://127.0.0.1:8096/api/v1/health/ready
+```
+
+`live` 只确认进程响应；`ready` 在 `YUNOVA_HEALTH_TIMEOUT_MS`（默认 1000ms）内执行 `SELECT 1`，数据库不可用返回 503。`YUNOVA_DB_MAX_CONNECTIONS` 默认 4，允许 1–64；探针超时允许 50–10000ms。配置缺失/非法时退出码非零，日志不会输出 URL 或底层数据库错误。
+
+## Compose（待真实 daemon 验证）
+
+复制 `.env.example` 为未入库的 `.env`，设置随机数据库密码和与其一致、正确 URL 编码的 `DATABASE_URL`，再执行：
+
+```bash
+docker compose config --quiet
+docker compose up --build --wait
+curl -i http://127.0.0.1:8096/api/v1/health/live
+curl -i http://127.0.0.1:8096/api/v1/health/ready
+docker compose down
+# 删除数据须显式执行 docker compose down --volumes
+```
+
+Compose 使用 PostgreSQL 18.7 与 Rust/Debian 镜像的 2026-12-21 manifest digest；digest 只锁定标签对应的多架构 manifest，目标平台实际拉取仍需 daemon/平台验证。PostgreSQL 命名卷挂载 `/var/lib/postgresql`，以适配官方 18 系列默认 `PGDATA` 层级。数据库健康后才启动服务，但服务本身仍处理运行时断连。
+
+当前环境 `docker compose config --quiet` 已通过；Docker daemon socket 权限拒绝，因此未执行镜像拉取、容器启动、arm64 构建或卷恢复测试，不能写成通过。
+
+## 健康探针
+
+容器使用 `/usr/local/bin/yunova-server --healthcheck` 通过本机 TCP 请求 ready 端点，不解析任意外部地址，不跟随重定向。部署平台应将 live 与 ready 分开使用；数据库故障时不要让编排器因 live 失败重启服务。

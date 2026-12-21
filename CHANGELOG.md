@@ -3,3 +3,4 @@
 由功能记录生成；提交 SHA 通过 `git log --oneline --grep=\[YM-` 查询，避免为记录自身哈希反复提交。
 
 - 2026-12-21 · [YM-001](docs/features/YM-001.md) · 项目基线与可追溯工程管理（已通过）
+- 2026-12-21 · [YM-002](docs/features/YM-002.md) · 可运行 Rust 服务与数据库健康检查（开发中）

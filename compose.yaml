@@ -1,0 +1,40 @@
+services:
+  db:
+    image: postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
+    environment:
+      POSTGRES_DB: yunova
+      POSTGRES_USER: yunova
+      POSTGRES_PASSWORD: ${YUNOVA_DB_PASSWORD:?设置仅用于本项目的数据库密码}
+    volumes:
+      - database:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U yunova -d yunova"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+  server:
+    build: .
+    environment:
+      YUNOVA_BIND: 0.0.0.0:8096
+      DATABASE_URL: ${DATABASE_URL:?设置与数据库密码匹配且正确 URL 编码的 PostgreSQL URL}
+      YUNOVA_DB_MAX_CONNECTIONS: "4"
+      YUNOVA_HEALTH_TIMEOUT_MS: "1000"
+    ports:
+      - "127.0.0.1:${YUNOVA_PORT:-8096}:8096"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/yunova-server", "--healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
+    stop_grace_period: 15s
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  database:
