@@ -1,0 +1,143 @@
+import { useEffect, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { ApiError, YunovaApi, type MediaItem, type Source } from "./api";
+import { Player } from "./player";
+
+const api = new YunovaApi();
+const PAGE_SIZE = 50;
+
+type Props = { token: string; logout: () => void };
+
+export function Dashboard({ token, logout }: Props) {
+  const [root, setRoot] = useState("");
+  const [selected, setSelected] = useState<{ item: MediaItem; versionId: string } | null>(null);
+  const [search, setSearch] = useState("");
+  const [page, setPage] = useState(0);
+  const [sourceError, setSourceError] = useState("");
+  const [addingSource, setAddingSource] = useState(false);
+  const sources = useQuery({ queryKey: ["sources", token], queryFn: () => api.sources(token) });
+  const queryClient = useQueryClient();
+
+  const addSource = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setSourceError("");
+    setAddingSource(true);
+    try {
+      await api.addSource(token, root);
+      setRoot("");
+      await queryClient.invalidateQueries({ queryKey: ["sources", token] });
+    } catch (cause) {
+      setSourceError(cause instanceof ApiError ? cause.message : "添加片源失败，请确认服务端路径可访问。");
+    } finally {
+      setAddingSource(false);
+    }
+  };
+
+  const items = useQuery({
+    queryKey: ["items", token, search, page],
+    queryFn: () => api.items(token, search, page * PAGE_SIZE, PAGE_SIZE),
+  });
+  const rows = items.data?.Items ?? [];
+  const total = items.data?.TotalRecordCount ?? 0;
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+
+  useEffect(() => {
+    if (page >= pages) setPage(Math.max(0, pages - 1));
+  }, [page, pages]);
+
+  return (
+    <main className="shell">
+      <header>
+        <div><p className="eyebrow">YUNOVA MEDIA / 管理台</p><h1>片源控制台</h1></div>
+        <button className="ghost" onClick={logout}>退出</button>
+      </header>
+      <section className="grid">
+        <article className="card">
+          <h2>添加本地片源</h2>
+          <p className="muted">服务端路径必须是本机绝对目录，Yunova 不会读取或上传凭据。</p>
+          <form onSubmit={event => void addSource(event)} className="inline">
+            <input required value={root} onChange={event => setRoot(event.target.value)} placeholder="/srv/media" aria-label="服务端本地媒体目录" />
+            <button type="submit" disabled={addingSource}>{addingSource ? "添加中…" : "添加"}</button>
+          </form>
+          {sourceError && <p className="error" role="alert">{sourceError}</p>}
+        </article>
+        <article className="card">
+          <h2>片源状态</h2>
+          {sources.isLoading && <p className="muted">加载中…</p>}
+          {sources.error && <p className="error" role="alert">
+            {sources.error instanceof ApiError && sources.error.status === 401 ? "登录已过期，请重新登录。" : "无法加载片源，请重试。"}
+            <button className="ghost" onClick={() => void sources.refetch()}>重试</button>
+          </p>}
+          {sources.data?.map(source => <SourceRow key={source.Id} token={token} source={source} />)}
+          {sources.data?.length === 0 && <p className="muted">还没有片源。</p>}
+        </article>
+      </section>
+      <section className="card catalog">
+        <div className="catalog-head">
+          <div><p className="eyebrow">LIBRARY</p><h2>片库预览</h2></div>
+          <input value={search} onChange={event => { setSearch(event.target.value); setPage(0); }} placeholder="搜索片名…" aria-label="搜索片名" />
+        </div>
+        {items.isLoading && <p className="muted">加载中…</p>}
+        {items.isFetching && !items.isLoading && <p className="muted" aria-live="polite">正在更新片库…</p>}
+        {items.error && <p className="error" role="alert">
+          {items.error instanceof ApiError && items.error.status === 401 ? "登录已过期，请重新登录。" : "片库暂时不可用。"}
+          <button className="ghost" onClick={() => void items.refetch()}>重试</button>
+        </p>}
+        <div className="items">
+          {rows.map(item => <button className="item" key={item.Id} onClick={() => setSelected({ item, versionId: item.VersionId })}>
+            <strong>{item.Title}</strong><span>{item.MediaType}</span><small>播放</small>
+          </button>)}
+        </div>
+        {items.isFetching && !items.isLoading && rows.length > 0 && <p className="muted">显示上一页结果，正在加载新页。</p>}
+        {!items.isLoading && !items.isFetching && rows.length === 0 && <p className="muted">暂无可见条目。</p>}
+        <nav className="pagination" aria-label="片库分页">
+          <span>第 {Math.min(page + 1, pages)} / {pages} 页 · 共 {total} 部</span>
+          <div>
+            <button className="ghost" disabled={page === 0 || items.isFetching} onClick={() => setPage(value => Math.max(0, value - 1))}>上一页</button>
+            <button className="ghost" disabled={page + 1 >= pages || items.isFetching} onClick={() => setPage(value => Math.min(pages - 1, value + 1))}>下一页</button>
+          </div>
+        </nav>
+      </section>
+      {selected && <Player key={`${selected.item.Id}:${selected.versionId}`} token={token} item={selected.item} versionId={selected.versionId} onClose={() => setSelected(null)} />}
+    </main>
+  );
+}
+
+function SourceRow({ token, source }: { token: string; source: Source }) {
+  const [scanning, setScanning] = useState(false);
+  const [activeScanId, setActiveScanId] = useState("");
+  const [scanError, setScanError] = useState("");
+  const scans = useQuery({ queryKey: ["scan", token, source.Id], queryFn: () => api.scanStatus(token, source.Id), refetchInterval: scanning ? 1000 : false });
+  const latest = scans.data?.[0];
+  const activeScan = scans.data?.find(run => run.Id === activeScanId);
+
+  useEffect(() => {
+    if (scanning && scans.isError) {
+      setScanning(false);
+      setScanError("扫描状态读取失败，请手动重试。");
+    } else if (scanning && activeScan && activeScan.Status !== "running" && activeScan.Status !== "queued" && activeScan.TaskStatus !== "queued" && activeScan.TaskStatus !== "running") {
+      setScanning(false);
+    }
+  }, [scanning, scans.isError, activeScan]);
+
+  const startScan = async () => {
+    setScanError("");
+    setScanning(true);
+    setActiveScanId("");
+    try {
+      const accepted = await api.startScan(token, source.Id);
+      setActiveScanId(accepted.ScanId);
+      await scans.refetch();
+    } catch (cause) {
+      setScanning(false);
+      setScanError(cause instanceof ApiError ? cause.message : "无法启动扫描，请重试。");
+    }
+  };
+
+  return <div className="source">
+    <div><strong>{source.RootPath}</strong><span>{source.Status}</span></div>
+    <button disabled={scanning} onClick={() => void startScan()}>{scanning ? "扫描中…" : "扫描"}</button>
+    {scanError && <small className="error" role="alert">{scanError}</small>}
+    {latest && <small>最近任务：{latest.TaskStatus ?? latest.Status} · {latest.FilesSeen} 个文件</small>}
+  </div>;
+}

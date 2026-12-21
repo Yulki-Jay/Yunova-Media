@@ -1,18 +1,36 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, YunovaApi } from "../src/api";
 
 describe("YunovaApi", () => {
-  it("encodes search terms and sends token headers", async () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("sends bounded paged search queries without concatenating the search value", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ Items: [] }), { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
-    await new YunovaApi("http://localhost").items("secret", "三体 / 第一季");
+    await new YunovaApi("http://localhost").items("secret", "三体 / 第一季", 100, 500);
     expect(fetchMock).toHaveBeenCalledWith(
-      "http://localhost/api/v1/media/items?Limit=50&SearchTerm=%E4%B8%89%E4%BD%93%20%2F%20%E7%AC%AC%E4%B8%80%E5%AD%A3",
+      "http://localhost/api/v1/media/items?Limit=100&StartIndex=100&SearchTerm=%E4%B8%89%E4%BD%93+%2F+%E7%AC%AC%E4%B8%80%E5%AD%A3",
       expect.objectContaining({ headers: expect.objectContaining({ "X-Emby-Token": "secret" }) }),
     );
   });
+
+  it("clamps page size and negative offsets to safe bounds", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ Items: [] }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await new YunovaApi().items("token", "", -5, 0);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/v1/media/items?Limit=1&StartIndex=0",
+      expect.anything(),
+    );
+  });
+
   it("maps unauthorized responses to an actionable error", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("", { status: 401 })));
     await expect(new YunovaApi().sources("expired")).rejects.toEqual(expect.objectContaining({ status: 401, message: "登录已过期" } satisfies Partial<ApiError>));
+  });
+
+  it("returns null for an empty progress response", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
+    await expect(new YunovaApi().progress("token", "item-id")).resolves.toBeNull();
   });
 });
