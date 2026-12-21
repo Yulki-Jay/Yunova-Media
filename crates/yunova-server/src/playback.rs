@@ -5,7 +5,7 @@ use axum::{
     Router,
     body::Body,
     extract::{Path as AxumPath, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -56,6 +56,17 @@ struct SessionResponse {
     sequence: i64,
 }
 
+#[derive(Debug, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+struct ProgressSummary {
+    item_id: Uuid,
+    version_id: Uuid,
+    position_ms: i64,
+    duration_ms: i64,
+    sequence: i64,
+    completed: bool,
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/playback/sessions", post(start_session))
@@ -64,6 +75,7 @@ pub fn routes() -> Router<AppState> {
             post(report_progress),
         )
         .route("/api/v1/playback/sessions/{id}", post(stop_session))
+        .route("/api/v1/playback/progress/{item_id}", get(get_progress))
         .route(
             "/api/v1/playback/stream/{version_id}",
             get(stream_version).head(stream_version),
@@ -114,14 +126,33 @@ async fn report_progress(
     {
         return Err(AuthError::BadRequest);
     }
-    let result:Option<SessionResponse>=sqlx::query_as("UPDATE playback_sessions SET position_ms=$4,duration_ms=COALESCE($5,duration_ms),state=$6,sequence=$7,last_reported_at=clock_timestamp(),ended_at=CASE WHEN $6 IN ('stopped','ended') THEN clock_timestamp() ELSE ended_at END WHERE id=$1 AND server_id=$2 AND user_id=$3 AND sequence<$7 RETURNING id,item_id,version_id,state,position_ms,duration_ms,sequence")
-        .bind(id).bind(context.server_id).bind(context.user_id).bind(body.position_ms).bind(body.duration_ms).bind(&body.state).bind(body.sequence).fetch_optional(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+    let result: Option<SessionResponse> = sqlx::query_as("UPDATE playback_sessions SET position_ms=$4,duration_ms=COALESCE($5,duration_ms),state=$6,sequence=$7,last_reported_at=clock_timestamp(),ended_at=CASE WHEN $6 IN ('stopped','ended') THEN clock_timestamp() ELSE ended_at END WHERE id=$1 AND server_id=$2 AND user_id=$3 AND sequence<$7 RETURNING id,item_id,version_id,state,position_ms,duration_ms,sequence")
+        .bind(id).bind(context.server_id).bind(context.user_id).bind(body.position_ms).bind(body.duration_ms).bind(&body.state).bind(body.sequence).fetch_optional(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
     let Some(result) = result else {
         return Err(AuthError::RateLimited);
     };
     sqlx::query("INSERT INTO playback_progress(server_id,user_id,item_id,version_id,position_ms,duration_ms,sequence,completed) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(server_id,user_id,item_id) DO UPDATE SET position_ms=EXCLUDED.position_ms,duration_ms=EXCLUDED.duration_ms,version_id=EXCLUDED.version_id,sequence=EXCLUDED.sequence,completed=EXCLUDED.completed,updated_at=clock_timestamp() WHERE playback_progress.sequence<EXCLUDED.sequence")
-        .bind(context.server_id).bind(context.user_id).bind(result.item_id).bind(result.version_id).bind(result.position_ms).bind(result.duration_ms).bind(result.sequence).bind(result.state=="ended").execute(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
+        .bind(context.server_id).bind(context.user_id).bind(result.item_id).bind(result.version_id).bind(result.position_ms).bind(result.duration_ms).bind(result.sequence).bind(result.state == "ended").execute(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
+    tx.commit().await.map_err(|_| AuthError::Unavailable)?;
     Ok((StatusCode::OK, axum::Json(result)).into_response())
+}
+
+async fn get_progress(
+    State(state): State<AppState>,
+    context: AuthContext,
+    AxumPath(item_id): AxumPath<Uuid>,
+) -> Result<Response, AuthError> {
+    let progress: Option<ProgressSummary> = sqlx::query_as("SELECT p.item_id,p.version_id,p.position_ms,p.duration_ms,p.sequence,p.completed FROM playback_progress p JOIN media_items i ON i.id=p.item_id AND i.server_id=p.server_id WHERE p.server_id=$1 AND p.user_id=$2 AND p.item_id=$3")
+        .bind(context.server_id).bind(context.user_id).bind(item_id).fetch_optional(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
+    Ok(match progress {
+        Some(value) => (StatusCode::OK, axum::Json(value)).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    })
 }
 
 async fn stop_session(
@@ -136,28 +167,42 @@ async fn stop_session(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
-fn parse_range(headers: &HeaderMap, size: u64) -> Result<(u64, u64, StatusCode), AuthError> {
+fn parse_range(headers: &HeaderMap, size: u64) -> Result<(u64, u64, StatusCode), StatusCode> {
     let Some(value) = headers.get(header::RANGE) else {
         return Ok((0, size.saturating_sub(1), StatusCode::OK));
     };
-    let text = value.to_str().map_err(|_| AuthError::BadRequest)?;
+    let text = value.to_str().map_err(|_| StatusCode::BAD_REQUEST)?;
     let Some(raw) = text.strip_prefix("bytes=") else {
-        return Err(AuthError::BadRequest);
+        return Err(StatusCode::BAD_REQUEST);
     };
-    let (start, end) = raw.split_once('-').ok_or(AuthError::BadRequest)?;
-    let start = start.parse::<u64>().map_err(|_| AuthError::BadRequest)?;
+    if raw.contains(',') {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let (start, end) = raw.split_once('-').ok_or(StatusCode::BAD_REQUEST)?;
+    if size == 0 {
+        return Err(StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+    if start.is_empty() {
+        let suffix = end.parse::<u64>().map_err(|_| StatusCode::BAD_REQUEST)?;
+        if suffix == 0 {
+            return Err(StatusCode::RANGE_NOT_SATISFIABLE);
+        }
+        let count = suffix.min(size);
+        return Ok((size - count, size - 1, StatusCode::PARTIAL_CONTENT));
+    }
+    let start = start.parse::<u64>().map_err(|_| StatusCode::BAD_REQUEST)?;
     if start >= size {
-        return Err(AuthError::BadRequest);
+        return Err(StatusCode::RANGE_NOT_SATISFIABLE);
     }
     let end = if end.is_empty() {
-        size.saturating_sub(1)
+        size - 1
     } else {
         end.parse::<u64>()
-            .map_err(|_| AuthError::BadRequest)?
+            .map_err(|_| StatusCode::BAD_REQUEST)?
             .min(size - 1)
     };
     if end < start {
-        return Err(AuthError::BadRequest);
+        return Err(StatusCode::RANGE_NOT_SATISFIABLE);
     }
     Ok((start, end, StatusCode::PARTIAL_CONTENT))
 }
@@ -166,6 +211,7 @@ async fn stream_version(
     State(state): State<AppState>,
     context: AuthContext,
     AxumPath(version_id): AxumPath<Uuid>,
+    method: Method,
     headers: HeaderMap,
 ) -> Result<Response, AuthError> {
     let version = find_version(&state.pool, &context, version_id).await?;
@@ -183,30 +229,37 @@ async fn stream_version(
         return Err(AuthError::Forbidden);
     }
     let size = metadata.len();
-    let (start, end, status) = parse_range(&headers, size).map_err(|_| AuthError::BadRequest)?;
-    let length = end - start + 1;
+    let (start, end, status) = match parse_range(&headers, size) {
+        Ok(value) => value,
+        Err(code) => {
+            let mut response = Response::new(Body::empty());
+            *response.status_mut() = code;
+            if code == StatusCode::RANGE_NOT_SATISFIABLE {
+                response.headers_mut().insert(
+                    header::CONTENT_RANGE,
+                    HeaderValue::from_str(&format!("bytes */{size}")).unwrap(),
+                );
+            }
+            return Ok(response);
+        }
+    };
+    let length = if size == 0 { 0 } else { end - start + 1 };
     if length > 16 * 1024 * 1024 {
         return Err(AuthError::BadRequest);
     }
-    let mut file = File::open(&canonical)
-        .await
-        .map_err(|_| AuthError::Unavailable)?;
-    file.seek(SeekFrom::Start(start))
-        .await
-        .map_err(|_| AuthError::Unavailable)?;
-    let mut data = vec![0_u8; length as usize];
-    let mut offset = 0;
-    while offset < data.len() {
-        let read = file
-            .read(&mut data[offset..])
+    let mut data = Vec::new();
+    if method != Method::HEAD && length > 0 {
+        let mut file = File::open(&canonical)
             .await
             .map_err(|_| AuthError::Unavailable)?;
-        if read == 0 {
-            break;
-        }
-        offset += read;
+        file.seek(SeekFrom::Start(start))
+            .await
+            .map_err(|_| AuthError::Unavailable)?;
+        data.resize(length as usize, 0);
+        file.read_exact(&mut data)
+            .await
+            .map_err(|_| AuthError::Unavailable)?;
     }
-    data.truncate(offset);
     let mut response = Response::new(Body::from(data));
     *response.status_mut() = status;
     let h = response.headers_mut();
@@ -217,7 +270,7 @@ async fn stream_version(
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     h.insert(
         header::CONTENT_LENGTH,
-        HeaderValue::from_str(&offset.to_string()).unwrap(),
+        HeaderValue::from_str(&length.to_string()).unwrap(),
     );
     if status == StatusCode::PARTIAL_CONTENT {
         h.insert(

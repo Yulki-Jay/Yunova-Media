@@ -63,6 +63,9 @@ async fn playback_progress_rejects_stale_sequence() {
     sqlx::query("INSERT INTO media_versions(id,item_id,source_id,relative_path,file_kind,size_bytes,mtime_ns,status,probe_status) VALUES($1,$2,$3,'Movie.mp4','video',10,0,'available','unavailable')").bind(version).bind(item).bind(sid).execute(&pool).await.unwrap();
     let token = Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO user_tokens(id,server_id,user_id,device_id,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,CURRENT_TIMESTAMP+INTERVAL '1 hour')").bind(Uuid::new_v4()).bind(server.id).bind(uid).bind(did).bind(auth::token_hash(&token)).execute(&pool).await.unwrap();
+    let session_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO playback_sessions(id,server_id,user_id,device_id,item_id,version_id,duration_ms) VALUES($1,$2,$3,$4,$5,$6,10000)")
+        .bind(session_id).bind(server.id).bind(uid).bind(did).bind(item).bind(version).execute(&pool).await.unwrap();
     let app = router(AppState {
         pool: pool.clone(),
         health_timeout: Duration::from_millis(200),
@@ -88,6 +91,56 @@ async fn playback_progress_rejects_stale_sequence() {
             .as_ref(),
         b"2345"
     );
+    let head = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("HEAD")
+                .uri(format!("/api/v1/playback/stream/{version}"))
+                .header("X-Emby-Token", &token)
+                .header("Range", "bytes=2-5")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(head.status(), StatusCode::PARTIAL_CONTENT);
+    assert!(
+        axum::body::to_bytes(head.into_body(), 100)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let invalid = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/playback/stream/{version}"))
+                .header("X-Emby-Token", &token)
+                .header("Range", "bytes=99-")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(invalid.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    assert_eq!(
+        invalid.headers().get("content-range").unwrap(),
+        "bytes */10"
+    );
+    for (sequence, position, expected) in [
+        (2_i64, 3200_i64, StatusCode::OK),
+        (1_i64, 100_i64, StatusCode::TOO_MANY_REQUESTS),
+    ] {
+        let response = app.clone().oneshot(Request::builder().method("POST").uri(format!("/api/v1/playback/sessions/{session_id}/progress"))
+            .header("X-Emby-Token", &token).header("Content-Type", "application/json")
+            .body(Body::from(serde_json::json!({"sessionId":session_id,"positionMs":position,"durationMs":10000,"sequence":sequence,"state":"playing"}).to_string())).unwrap()).await.unwrap();
+        assert_eq!(response.status(), expected);
+    }
+    let persisted: i64 = sqlx::query_scalar("SELECT position_ms FROM playback_progress WHERE server_id=$1 AND user_id=$2 AND item_id=$3")
+        .bind(server.id).bind(uid).bind(item).fetch_one(&pool).await.unwrap();
+    assert_eq!(persisted, 3200);
     fs::remove_dir_all(root).unwrap();
     pool.close().await;
 }
