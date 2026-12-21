@@ -138,18 +138,44 @@ def github_heading_slug(title: str) -> str:
     return ''.join(slug).strip('-')
 
 
+def without_fenced_code(text: str) -> str:
+    """排除反引号/波浪号围栏，包括更长的关闭围栏和未关闭的示例。"""
+    lines = []
+    fence_char = None
+    fence_size = 0
+    for line in text.splitlines(keepends=True):
+        marker = re.match(r'^[ \t]{0,3}(`{3,}|~{3,})(.*)$', line.rstrip('\r\n'))
+        if fence_char is None:
+            if marker:
+                fence_char, fence_size = marker[1][0], len(marker[1])
+            else:
+                lines.append(line)
+        elif marker and marker[1][0] == fence_char and len(marker[1]) >= fence_size and not marker[2].strip():
+            fence_char = None
+    return ''.join(lines)
+
+
 def anchors(path: Path) -> set[str]:
     try:
         text = path.read_text(encoding='utf-8')
     except (OSError, UnicodeError):
         return set()
+    text = without_fenced_code(text)
     found = set(re.findall(r'\b(?:id|name)\s*=\s*["\']([^"\']+)', text, re.I))
+    generated_slugs: set[str] = set()
     for line in text.splitlines():
         heading = re.match(r'^\s{0,3}#{1,6}\s+(.+?)\s*$', line)
         if heading:
             explicit = re.search(r'\s*\{#([^}]+)\}\s*$', heading[1])
             title = heading[1][:explicit.start()] if explicit else heading[1]
-            found.add(github_heading_slug(title))
+            base = github_heading_slug(title)
+            slug = base
+            suffix = 0
+            while slug in generated_slugs:
+                suffix += 1
+                slug = f'{base}-{suffix}'
+            generated_slugs.add(slug)
+            found.add(slug)
             if explicit:
                 found.add(explicit[1])
     return found
@@ -163,7 +189,7 @@ def check_links(root: Path) -> list[str]:
             errors.append(f'{path.relative_to(root)}: 文件不存在')
             continue
         # 代码块里的示例不是文档链接；内联代码同样排除。
-        text = re.sub(r'```.*?```', '', path.read_text(), flags=re.S)
+        text = without_fenced_code(path.read_text())
         text = re.sub(r'`[^`\n]+`', '', text)
         for target in markdown_link_targets(text):
             try:

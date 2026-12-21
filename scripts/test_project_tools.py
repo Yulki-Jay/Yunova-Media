@@ -132,6 +132,30 @@ class DocsTests(unittest.TestCase):
             (root / 'docs/a(b).md').write_text('# Parentheses\n')
             self.assertEqual(project_docs.check_links(root), [])
 
+    def test_duplicate_heading_slugs_and_fenced_headings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'target.md'
+            path.write_text('# Repeat\n# Repeat\n# Repeat-1\n# Repeat\n'
+                            '```markdown\n# Not a heading\n```\n'
+                            '~~~markdown\n# Also not a heading\n~~~\n')
+            self.assertEqual(project_docs.anchors(path),
+                             {'repeat', 'repeat-1', 'repeat-1-1', 'repeat-2'})
+
+    def test_fenced_headings_do_not_satisfy_same_or_cross_file_links(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'docs').mkdir()
+            (root / 'README.md').write_text(
+                '# Home\n[bad](#example)\n[other](docs/example.md#example)\n'
+                '```markdown\n# Example\n````\n'
+            )
+            (root / 'CLAUDE.md').write_text('# Rules\n')
+            (root / 'CHANGELOG.md').write_text('# Changes\n')
+            (root / 'docs/example.md').write_text('~~~markdown\n# Example\n')
+            errors = project_docs.check_links(root)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(all('锚点' in error for error in errors))
+
     def test_links_check_missing_anchors(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
