@@ -25,15 +25,24 @@ pub async fn probe(path: &Path) -> Result<ProbeResult, &'static str> {
         .arg(path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .map_err(|_| "probe_unavailable")?;
     let stderr = child.stderr.take().ok_or("probe_unavailable")?;
     let stderr_reader = tokio::spawn(async move {
         let mut reader = stderr;
-        let mut discarded = vec![0_u8; MAX_STDERR];
-        let _ = reader.read(&mut discarded).await;
+        let mut discarded = [0_u8; 1024];
+        let mut total = 0usize;
+        let mut too_large = false;
+        loop {
+            let read = reader.read(&mut discarded).await.unwrap_or(0);
+            if read == 0 {
+                return too_large;
+            }
+            total = total.saturating_add(read);
+            too_large |= total > MAX_STDERR;
+        }
     });
     let stdout = child.stdout.take().ok_or("probe_unavailable")?;
     let output = timeout(PROBE_TIMEOUT, async move {
@@ -55,7 +64,10 @@ pub async fn probe(path: &Path) -> Result<ProbeResult, &'static str> {
         .await
         .map_err(|_| "probe_timeout")?
         .map_err(|_| "probe_failed")?;
-    let _ = stderr_reader.await;
+    let stderr_too_large = stderr_reader.await.map_err(|_| "probe_failed")?;
+    if stderr_too_large {
+        return Err("probe_stderr_too_large");
+    }
     if !status.success() {
         return Err("probe_failed");
     }

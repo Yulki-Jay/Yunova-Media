@@ -510,7 +510,7 @@ async fn persist(
                 .push_bind("pending")
                 .push_bind(value.run_id);
         });
-        query.push(" ON CONFLICT(source_id,relative_path) DO UPDATE SET item_id=COALESCE(EXCLUDED.item_id,media_versions.item_id),file_kind=EXCLUDED.file_kind,size_bytes=EXCLUDED.size_bytes,mtime_ns=EXCLUDED.mtime_ns,status='available',last_seen_run_id=EXCLUDED.last_seen_run_id,updated_at=clock_timestamp()");
+        query.push(" ON CONFLICT(source_id,relative_path) DO UPDATE SET item_id=COALESCE(EXCLUDED.item_id,media_versions.item_id),file_kind=EXCLUDED.file_kind,probe_status=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN 'pending' ELSE media_versions.probe_status END,probe_json=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.probe_json END,duration_ms=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.duration_ms END,video_codec=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.video_codec END,audio_codec=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.audio_codec END,width=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.width END,height=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.height END,size_bytes=EXCLUDED.size_bytes,mtime_ns=EXCLUDED.mtime_ns,status='available',last_seen_run_id=EXCLUDED.last_seen_run_id,updated_at=clock_timestamp()");
         if !fence(&mut tx, task, worker).await? {
             return Err(WorkerError {
                 retryable: false,
@@ -525,26 +525,30 @@ async fn persist(
                 retryable: true,
                 code: "media_write_failed",
             })?;
-        tx.commit().await.map_err(|_| WorkerError {
-            retryable: true,
-            code: "media_write_failed",
-        })?;
         for version in chunk.iter().filter(|version| version.file_kind == "video") {
-            let _ = tasks::enqueue(
-                pool,
+            tasks::enqueue_with_executor(
+                &mut *tx,
                 "media.probe",
                 serde_json::json!({"version_id": version.id}),
                 Some(&format!(
-                    "media-probe:{}:{}:{}",
-                    version.source_id, version.relative_path, version.size_bytes
+                    "media-probe:{}:{}:{}:{}",
+                    version.source_id, version.relative_path, version.size_bytes, version.mtime_ns
                 )),
                 tasks::EnqueueOptions {
                     priority: 0,
                     ..Default::default()
                 },
             )
-            .await;
+            .await
+            .map_err(|_| WorkerError {
+                retryable: true,
+                code: "probe_enqueue_failed",
+            })?;
         }
+        tx.commit().await.map_err(|_| WorkerError {
+            retryable: true,
+            code: "media_write_failed",
+        })?;
     }
     let stable = verify_root(source).is_ok() && fs::canonicalize(&root).is_ok_and(|v| v == root);
     let complete = walked.complete && stable;

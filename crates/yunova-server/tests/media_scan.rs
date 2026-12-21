@@ -135,7 +135,9 @@ async fn local_scan_is_incremental_and_does_not_follow_symlinks() {
     });
     let probe_path = std::env::var("TEST_FFPROBE_PATH").ok();
     if let Some(path) = probe_path.as_ref() {
-        unsafe { std::env::set_var("YUNOVA_FFPROBE", path); }
+        unsafe {
+            std::env::set_var("YUNOVA_FFPROBE", path);
+        }
     }
     let (worker_stop, worker_handle) = start_worker(&pool).await;
     let (status, source) = http(
@@ -229,7 +231,11 @@ async fn local_scan_is_incremental_and_does_not_follow_symlinks() {
     fs::remove_file(outside).unwrap();
     let _ = worker_stop.send(true);
     worker_handle.await.unwrap();
-    if probe_path.is_some() { unsafe { std::env::remove_var("YUNOVA_FFPROBE"); } }
+    if probe_path.is_some() {
+        unsafe {
+            std::env::remove_var("YUNOVA_FFPROBE");
+        }
+    }
     pool.close().await;
 }
 

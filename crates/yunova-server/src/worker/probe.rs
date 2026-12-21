@@ -49,12 +49,13 @@ pub async fn process_pending(pool: &PgPool) -> Result<u64, sqlx::Error> {
             .and_then(serde_json::Value::as_str)
             .and_then(|v| Uuid::parse_str(v).ok())
         else {
-            let _ = crate::tasks::fail(
+            let _ = crate::tasks::fail_attempt(
                 pool,
                 task.id,
                 &worker,
+                task.attempts,
                 "invalid_payload",
-                std::time::Duration::from_secs(5),
+                Duration::from_secs(5),
             )
             .await?;
             continue;
@@ -98,15 +99,21 @@ pub async fn process_pending(pool: &PgPool) -> Result<u64, sqlx::Error> {
                 } else {
                     "failed"
                 };
-                sqlx::query("UPDATE media_versions SET probe_status=$2,updated_at=clock_timestamp() WHERE id=$1 AND status='available'").bind(version_id).bind(status).execute(pool).await?;
-                let _ = crate::tasks::fail(
-                    pool,
-                    task.id,
-                    &worker,
-                    code,
-                    std::time::Duration::from_secs(30),
-                )
-                .await?;
+                let mut tx = pool.begin().await?;
+                let fenced=sqlx::query_scalar::<_,i32>("SELECT 1 FROM task_queue WHERE id=$1 AND lease_owner=$2 AND attempts=$3 AND status='running' AND lease_until>clock_timestamp() FOR UPDATE").bind(task.id).bind(&worker).bind(task.attempts).fetch_optional(&mut *tx).await?.is_some();
+                if fenced {
+                    sqlx::query("UPDATE media_versions SET probe_status=$2,updated_at=clock_timestamp() WHERE id=$1 AND status='available'").bind(version_id).bind(status).execute(&mut *tx).await?;
+                    let _ = crate::tasks::fail_attempt(
+                        &mut *tx,
+                        task.id,
+                        &worker,
+                        task.attempts,
+                        code,
+                        std::time::Duration::from_secs(30),
+                    )
+                    .await?;
+                    tx.commit().await?;
+                }
             }
         }
         completed += 1;
