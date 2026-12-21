@@ -165,13 +165,75 @@ async fn playback_progress_rejects_stale_sequence() {
         .unwrap();
     assert_eq!(granted.status(), StatusCode::OK);
     let session_id = created["id"].as_str().unwrap();
+    let fresh_session = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/playback/sessions")
+                .header("X-Emby-Token", &token)
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({"itemId":item,"versionId":version,"durationMs":10000})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fresh_session.status(), StatusCode::CREATED);
+    let fresh_session: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(fresh_session.into_body(), 4096)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let fresh_session_id = fresh_session["id"].as_str().unwrap();
+    let stale_old = app.clone().oneshot(Request::builder().method("POST").uri(format!("/api/v1/playback/sessions/{session_id}/progress"))
+        .header("X-Emby-Token", &token).header("Content-Type", "application/json")
+        .body(Body::from(serde_json::json!({"sessionId":session_id,"positionMs":10,"durationMs":10000,"sequence":10,"state":"playing"}).to_string())).unwrap()).await.unwrap();
+    assert_eq!(stale_old.status(), StatusCode::OK);
+    let fresh_progress = app.clone().oneshot(Request::builder().method("POST").uri(format!("/api/v1/playback/sessions/{fresh_session_id}/progress"))
+        .header("X-Emby-Token", &token).header("Content-Type", "application/json")
+        .body(Body::from(serde_json::json!({"sessionId":fresh_session_id,"positionMs":2000,"durationMs":10000,"sequence":1,"state":"playing"}).to_string())).unwrap()).await.unwrap();
+    assert_eq!(fresh_progress.status(), StatusCode::OK);
+    let latest_position: i64 = sqlx::query_scalar("SELECT position_ms FROM playback_progress WHERE server_id=$1 AND user_id=$2 AND item_id=$3")
+        .bind(server.id).bind(uid).bind(item).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        latest_position, 2000,
+        "a late high-sequence old session must not override the newer session order"
+    );
+    let other_version = Uuid::new_v4();
+    fs::write(root.join("Other.mp4"), b"other movie").unwrap();
+    sqlx::query("INSERT INTO media_versions(id,item_id,source_id,relative_path,file_kind,size_bytes,mtime_ns,status,probe_status) VALUES($1,$2,$3,'Other.mp4','video',11,0,'available','unavailable')")
+        .bind(other_version).bind(item).bind(sid).execute(&pool).await.unwrap();
+    let other_device = Uuid::new_v4();
+    sqlx::query("INSERT INTO devices(id,server_id,device_id,client,device_name,version) VALUES($1,$2,$3,'test','test','test')")
+        .bind(other_device).bind(server.id).bind(format!("other-{uid}")).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO playback_sessions(id,server_id,user_id,device_id,item_id,version_id,duration_ms) VALUES($1,$2,$3,$4,$5,$6,10000)")
+        .bind(Uuid::new_v4()).bind(server.id).bind(uid).bind(other_device).bind(item).bind(other_version).execute(&pool).await.unwrap();
+    let denied_renewal = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/v1/playback/items/{other_version}/stream-token"
+                ))
+                .header("X-Emby-Token", &token)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(denied_renewal.status(), StatusCode::FORBIDDEN);
     for (sequence, position, expected) in [
         (2_i64, 3200_i64, StatusCode::OK),
         (1_i64, 100_i64, StatusCode::TOO_MANY_REQUESTS),
     ] {
-        let response = app.clone().oneshot(Request::builder().method("POST").uri(format!("/api/v1/playback/sessions/{session_id}/progress"))
+        let response = app.clone().oneshot(Request::builder().method("POST").uri(format!("/api/v1/playback/sessions/{fresh_session_id}/progress"))
             .header("X-Emby-Token", &token).header("Content-Type", "application/json")
-            .body(Body::from(serde_json::json!({"sessionId":session_id,"positionMs":position,"durationMs":10000,"sequence":sequence,"state":"playing"}).to_string())).unwrap()).await.unwrap();
+            .body(Body::from(serde_json::json!({"sessionId":fresh_session_id,"positionMs":position,"durationMs":10000,"sequence":sequence,"state":"playing"}).to_string())).unwrap()).await.unwrap();
         assert_eq!(response.status(), expected);
     }
     let persisted: i64 = sqlx::query_scalar("SELECT position_ms FROM playback_progress WHERE server_id=$1 AND user_id=$2 AND item_id=$3")

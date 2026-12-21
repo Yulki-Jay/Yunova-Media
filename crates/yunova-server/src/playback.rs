@@ -60,6 +60,7 @@ struct SessionResponse {
     position_ms: i64,
     duration_ms: i64,
     sequence: i64,
+    session_order: i64,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -71,6 +72,7 @@ struct ProgressSummary {
     duration_ms: i64,
     sequence: i64,
     completed: bool,
+    session_order: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -122,8 +124,8 @@ pub async fn find_session_stream_token(
     version_id: Uuid,
 ) -> Result<String, AuthError> {
     let token = Uuid::new_v4().to_string();
-    let result = sqlx::query("INSERT INTO playback_stream_grants(id,session_id,server_id,user_id,version_id,token_hash,expires_at) SELECT $1,p.id,$2,$3,$4,$5,clock_timestamp()+INTERVAL '10 minutes' FROM playback_sessions p WHERE p.server_id=$2 AND p.user_id=$3 AND p.version_id=$4 AND p.state NOT IN ('stopped','ended') ORDER BY p.last_reported_at DESC LIMIT 1")
-        .bind(Uuid::new_v4()).bind(context.server_id).bind(context.user_id).bind(version_id).bind(auth::token_hash(&token)).execute(pool).await.map_err(|_|AuthError::Unavailable)?;
+    let result = sqlx::query("INSERT INTO playback_stream_grants(id,session_id,server_id,user_id,device_id,version_id,token_hash,expires_at) SELECT $1,p.id,$2,$3,p.device_id,$5,$6,clock_timestamp()+INTERVAL '10 minutes' FROM playback_sessions p WHERE p.server_id=$2 AND p.user_id=$3 AND p.device_id=$4 AND p.version_id=$5 AND p.state NOT IN ('stopped','ended') ORDER BY p.session_order DESC LIMIT 1")
+        .bind(Uuid::new_v4()).bind(context.server_id).bind(context.user_id).bind(context.device_id).bind(version_id).bind(auth::token_hash(&token)).execute(pool).await.map_err(|_|AuthError::Unavailable)?;
     if result.rows_affected() != 1 {
         return Err(AuthError::Forbidden);
     }
@@ -150,10 +152,10 @@ async fn start_session(
         .begin()
         .await
         .map_err(|_| AuthError::Unavailable)?;
-    let result: SessionResponse = sqlx::query_as("INSERT INTO playback_sessions(id,server_id,user_id,device_id,item_id,version_id,duration_ms) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,item_id,version_id,state,position_ms,duration_ms,sequence")
+    let result: SessionResponse = sqlx::query_as("INSERT INTO playback_sessions(id,server_id,user_id,device_id,item_id,version_id,duration_ms) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,item_id,version_id,state,position_ms,duration_ms,sequence,session_order")
         .bind(id).bind(context.server_id).bind(context.user_id).bind(context.device_id).bind(body.item_id).bind(body.version_id).bind(duration).fetch_one(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
-    sqlx::query("INSERT INTO playback_stream_grants(id,session_id,server_id,user_id,version_id,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,$6,clock_timestamp()+INTERVAL '10 minutes')")
-        .bind(Uuid::new_v4()).bind(id).bind(context.server_id).bind(context.user_id).bind(body.version_id).bind(auth::token_hash(&stream_token)).execute(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
+    sqlx::query("INSERT INTO playback_stream_grants(id,session_id,server_id,user_id,device_id,version_id,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp()+INTERVAL '10 minutes')")
+        .bind(Uuid::new_v4()).bind(id).bind(context.server_id).bind(context.user_id).bind(context.device_id).bind(body.version_id).bind(auth::token_hash(&stream_token)).execute(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
     tx.commit().await.map_err(|_| AuthError::Unavailable)?;
     let response = SessionCreated {
         session: result,
@@ -188,13 +190,13 @@ async fn report_progress(
         .begin()
         .await
         .map_err(|_| AuthError::Unavailable)?;
-    let result: Option<SessionResponse> = sqlx::query_as("UPDATE playback_sessions SET position_ms=$4,duration_ms=COALESCE($5,duration_ms),state=$6,sequence=$7,last_reported_at=clock_timestamp(),ended_at=CASE WHEN $6 IN ('stopped','ended') THEN clock_timestamp() ELSE ended_at END WHERE id=$1 AND server_id=$2 AND user_id=$3 AND sequence<$7 RETURNING id,item_id,version_id,state,position_ms,duration_ms,sequence")
+    let result: Option<SessionResponse> = sqlx::query_as("UPDATE playback_sessions SET position_ms=$4,duration_ms=COALESCE($5,duration_ms),state=$6,sequence=$7,last_reported_at=clock_timestamp(),ended_at=CASE WHEN $6 IN ('stopped','ended') THEN clock_timestamp() ELSE ended_at END WHERE id=$1 AND server_id=$2 AND user_id=$3 AND sequence<$7 RETURNING id,item_id,version_id,state,position_ms,duration_ms,sequence,session_order")
         .bind(id).bind(context.server_id).bind(context.user_id).bind(body.position_ms).bind(body.duration_ms).bind(&body.state).bind(body.sequence).fetch_optional(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
     let Some(result) = result else {
         return Err(AuthError::RateLimited);
     };
-    sqlx::query("INSERT INTO playback_progress(server_id,user_id,item_id,version_id,position_ms,duration_ms,sequence,completed) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(server_id,user_id,item_id) DO UPDATE SET position_ms=EXCLUDED.position_ms,duration_ms=EXCLUDED.duration_ms,version_id=EXCLUDED.version_id,sequence=EXCLUDED.sequence,completed=EXCLUDED.completed,updated_at=clock_timestamp() WHERE playback_progress.sequence<EXCLUDED.sequence")
-        .bind(context.server_id).bind(context.user_id).bind(result.item_id).bind(result.version_id).bind(result.position_ms).bind(result.duration_ms).bind(result.sequence).bind(result.state == "ended").execute(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
+    sqlx::query("INSERT INTO playback_progress(server_id,user_id,item_id,version_id,position_ms,duration_ms,sequence,completed,session_order) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(server_id,user_id,item_id) DO UPDATE SET position_ms=EXCLUDED.position_ms,duration_ms=EXCLUDED.duration_ms,version_id=EXCLUDED.version_id,sequence=EXCLUDED.sequence,completed=EXCLUDED.completed,session_order=EXCLUDED.session_order,updated_at=clock_timestamp() WHERE (playback_progress.session_order,playback_progress.sequence)<(EXCLUDED.session_order,EXCLUDED.sequence)")
+        .bind(context.server_id).bind(context.user_id).bind(result.item_id).bind(result.version_id).bind(result.position_ms).bind(result.duration_ms).bind(result.sequence).bind(result.state == "ended").bind(result.session_order).execute(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
     sqlx::query("UPDATE playback_stream_grants SET expires_at=clock_timestamp()+INTERVAL '10 minutes' WHERE session_id=$1 AND revoked_at IS NULL")
         .bind(id).execute(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
     if result.state == "ended" || result.state == "stopped" {
@@ -230,7 +232,7 @@ async fn get_progress(
     context: AuthContext,
     AxumPath(item_id): AxumPath<Uuid>,
 ) -> Result<Response, AuthError> {
-    let progress: Option<ProgressSummary> = sqlx::query_as("SELECT p.item_id,p.version_id,p.position_ms,p.duration_ms,p.sequence,p.completed FROM playback_progress p JOIN media_items i ON i.id=p.item_id AND i.server_id=p.server_id WHERE p.server_id=$1 AND p.user_id=$2 AND p.item_id=$3")
+    let progress: Option<ProgressSummary> = sqlx::query_as("SELECT p.item_id,p.version_id,p.position_ms,p.duration_ms,p.sequence,p.completed,p.session_order FROM playback_progress p JOIN media_items i ON i.id=p.item_id AND i.server_id=p.server_id WHERE p.server_id=$1 AND p.user_id=$2 AND p.item_id=$3")
         .bind(context.server_id).bind(context.user_id).bind(item_id).fetch_optional(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
     Ok(match progress {
         Some(value) => (StatusCode::OK, axum::Json(value)).into_response(),
@@ -300,7 +302,7 @@ async fn stream_grant(
     if token.len() > 128 {
         return Err(AuthError::Unauthorized);
     }
-    sqlx::query_as("SELECT v.item_id,v.relative_path,s.canonical_root FROM playback_stream_grants g JOIN playback_sessions p ON p.id=g.session_id AND p.server_id=g.server_id AND p.user_id=g.user_id AND p.version_id=g.version_id JOIN media_versions v ON v.id=g.version_id JOIN media_sources s ON s.id=v.source_id AND s.server_id=g.server_id WHERE g.token_hash=$1 AND g.version_id=$2 AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp() AND p.state NOT IN ('stopped','ended') AND v.status='available'")
+    sqlx::query_as("SELECT v.item_id,v.relative_path,s.canonical_root FROM playback_stream_grants g JOIN playback_sessions p ON p.id=g.session_id AND p.server_id=g.server_id AND p.user_id=g.user_id AND p.device_id=g.device_id AND p.version_id=g.version_id JOIN media_versions v ON v.id=g.version_id JOIN media_sources s ON s.id=v.source_id AND s.server_id=g.server_id WHERE g.token_hash=$1 AND g.version_id=$2 AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp() AND p.state NOT IN ('stopped','ended') AND v.status='available'")
         .bind(auth::token_hash(token)).bind(version_id).fetch_optional(pool).await.map_err(|_| AuthError::Unavailable)?.ok_or(AuthError::Unauthorized)
 }
 
@@ -405,6 +407,7 @@ async fn stream_version(
         HeaderValue::from_static("application/octet-stream"),
     );
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     h.insert(
         header::CONTENT_LENGTH,
         HeaderValue::from_str(&length.to_string()).unwrap(),
