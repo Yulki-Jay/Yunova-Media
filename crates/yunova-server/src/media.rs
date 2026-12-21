@@ -62,6 +62,7 @@ struct ItemSummary {
     media_type: String,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
+    version_id: Uuid,
 }
 
 #[derive(Serialize, FromRow)]
@@ -245,9 +246,9 @@ async fn list_items(
     } else {
         Some(format!("%{term}%"))
     };
-    let total: i64 = sqlx::query_scalar("SELECT count(*) FROM media_items i WHERE i.server_id=$1 AND ($2::text IS NULL OR i.title ILIKE $2) AND EXISTS (SELECT 1 FROM media_versions v JOIN media_sources s ON s.id=v.source_id WHERE v.item_id=i.id AND s.server_id=$1 AND v.status='available')")
+    let total: i64 = sqlx::query_scalar("SELECT count(DISTINCT i.id) FROM media_items i JOIN media_versions v ON v.item_id=i.id JOIN media_sources s ON s.id=v.source_id WHERE i.server_id=$1 AND s.server_id=$1 AND v.status='available' AND v.file_kind='video' AND ($2::text IS NULL OR i.title ILIKE $2)")
         .bind(context.server_id).bind(&pattern).fetch_one(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
-    let items: Vec<ItemSummary> = sqlx::query_as("SELECT i.id,i.title,i.media_type,i.created_at,i.updated_at FROM media_items i WHERE i.server_id=$1 AND ($2::text IS NULL OR i.title ILIKE $2) AND EXISTS (SELECT 1 FROM media_versions v JOIN media_sources s ON s.id=v.source_id WHERE v.item_id=i.id AND s.server_id=$1 AND v.status='available') ORDER BY i.title,i.id LIMIT $3 OFFSET $4")
+    let items: Vec<ItemSummary> = sqlx::query_as("SELECT i.id,i.title,i.media_type,i.created_at,i.updated_at,v.id AS version_id FROM media_items i JOIN media_versions v ON v.item_id=i.id JOIN media_sources s ON s.id=v.source_id WHERE i.server_id=$1 AND s.server_id=$1 AND v.status='available' AND v.file_kind='video' AND ($2::text IS NULL OR i.title ILIKE $2) ORDER BY i.title,i.id LIMIT $3 OFFSET $4")
         .bind(context.server_id).bind(&pattern).bind(limit).bind(start).fetch_all(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
     Ok(response(
         ItemPage {

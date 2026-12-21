@@ -1,6 +1,6 @@
 export type Source = { Id: string; RootPath: string; CanonicalRoot: string; Status: string };
 export type ScanStatus = { Id: string; SourceId: string; Generation: number; Status: string; FilesSeen: number; FilesChanged: number; FilesMissing: number; TaskStatus?: string; Attempts?: number; LastError?: string | null };
-export type MediaItem = { Id: string; Title: string; MediaType: string };
+export type MediaItem = { Id: string; Title: string; MediaType: string; VersionId: string; FileKind: string; VersionStatus: string; ProbeStatus: string };
 export type ItemPage = { Items: MediaItem[]; TotalRecordCount: number; StartIndex: number };
 export type PlaybackSession = { id: string; itemId: string; versionId: string; state: string; positionMs: number; durationMs: number; sequence: number };
 
