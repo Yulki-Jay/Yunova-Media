@@ -42,8 +42,8 @@ export function Dashboard({ token, logout }: Props) {
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   useEffect(() => {
-    if (page >= pages) setPage(Math.max(0, pages - 1));
-  }, [page, pages]);
+    if (items.data && page >= pages) setPage(Math.max(0, pages - 1));
+  }, [items.data, page, pages]);
 
   return (
     <main className="shell">
