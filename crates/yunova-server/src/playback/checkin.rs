@@ -55,6 +55,7 @@ pub fn emby_routes() -> Router<AppState> {
     Router::new()
         .route("/Sessions/Playing", post(start))
         .route("/Sessions/Playing/Progress", post(progress))
+        .route("/Sessions/Playing/Ping", post(ping))
         .route("/Sessions/Playing/Stopped", post(stop))
         .route(
             "/Users/{UserId}/PlayedItems/{Id}",
@@ -248,6 +249,31 @@ async fn progress(
         "playing"
     };
     update(&context, &state.pool, body, playback_state).await
+}
+
+async fn ping(
+    State(state): State<AppState>,
+    context: AuthContext,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, AuthError> {
+    let play_session_id = query.get("PlaySessionId").map(String::as_str);
+    if play_session_id.is_some_and(|value| value.is_empty() || value.len() > 256) {
+        return Err(AuthError::BadRequest);
+    }
+    let result = sqlx::query(
+        "UPDATE playback_sessions p SET last_reported_at=clock_timestamp() WHERE p.server_id=$1 AND p.user_id=$2 AND p.device_id=$3 AND p.state NOT IN ('stopped','ended') AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM playback_session_aliases a WHERE a.server_id=p.server_id AND a.user_id=p.user_id AND a.device_id=p.device_id AND a.session_id=p.id AND a.play_session_id=$4))",
+    )
+    .bind(context.server_id)
+    .bind(context.user_id)
+    .bind(context.device_id)
+    .bind(play_session_id)
+    .execute(&state.pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    if play_session_id.is_some() && result.rows_affected() == 0 {
+        return Err(AuthError::Forbidden);
+    }
+    Ok(StatusCode::OK.into_response())
 }
 
 async fn stop(

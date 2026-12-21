@@ -19,6 +19,6 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 ### YM-008 当前增量（2026-12-21）
 
 - Emby `PlaybackInfo` 的 `PlaySessionId` 使用 opaque wire id 到 Yunova session 的 server/user/device scoped 映射；`SessionId` 不被当作 playback session UUID。仅 PlaybackInfo `IsPlayback` 请求建立会话，GET 要求显式且只能是当前认证用户的 `UserId`。
-- `Sessions/Playing`, `Progress`, `Stopped` 与 `PlayedItems`/Unplayed 接口已实现候选路径，完成同一事务的进度、会话、已看与 grant revoke 写入；新 migration 为 `0009_emby_playback_checkins.sql`。
-- 新增 PostgreSQL 集成测试覆盖 Playing/Progress/Stopped、PlayedItems/Unplayed、跨用户/跨设备 alias 隔离、未知 alias/source 拒绝和 stop revoke。专用 PostgreSQL 18.7 完整忽略测试通过：auth 2、readiness 1、media 2、playback 2、check-in 1、PlaybackInfo 1、task queue 5。Rust fmt/clippy/test 与项目工具/Emby contract 静态测试也通过。
-- Emby matrix 通过 `docs/api/emby/implementations.json` 记录 7 项本地候选证据；状态仍为“候选实现（目标版本待核验）”，不表示目标 4.10.3.0 实测或兼容通过。其余操作仍照实记录未实现。
+- `Sessions/Playing`, `Progress`, `Ping`, `Stopped` 与 `PlayedItems`/Unplayed 接口已实现候选路径，完成同一事务的进度、会话、已看与 grant revoke 写入；新 migration 为 `0009_emby_playback_checkins.sql`。
+- 新增 PostgreSQL 集成测试覆盖 Playing/Progress/Ping/Stopped、PlayedItems/Unplayed、跨用户/跨设备 alias 隔离、未知 alias/source 拒绝和 stop revoke。专用 PostgreSQL 18.7 完整忽略测试通过：auth 2、readiness 1、media 2、playback 2、check-in 1、PlaybackInfo 1、task queue 5。Rust fmt/clippy/test 与项目工具/Emby contract 静态测试也通过。
+- Emby matrix 通过 `docs/api/emby/implementations.json` 记录 8 项本地候选证据；状态仍为“候选实现（目标版本待核验）”，不表示目标 4.10.3.0 实测或兼容通过。其余操作仍照实记录未实现。

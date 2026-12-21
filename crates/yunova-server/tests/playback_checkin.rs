@@ -192,6 +192,26 @@ async fn emby_playback_checkins_share_opaque_session_mapping_and_playstate() {
     }))).await;
     assert_eq!(wrong_source.status(), StatusCode::FORBIDDEN);
 
+    let ping = call(
+        &app,
+        "POST",
+        &format!("/Sessions/Playing/Ping?PlaySessionId={play_session_id}"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(ping.status(), StatusCode::OK);
+    let ping_without_id = call(&app, "POST", "/Sessions/Playing/Ping", &token, None).await;
+    assert_eq!(ping_without_id.status(), StatusCode::OK);
+    let bad_ping = call(
+        &app,
+        "POST",
+        "/Sessions/Playing/Ping?PlaySessionId=opaque-but-unmapped",
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(bad_ping.status(), StatusCode::FORBIDDEN);
     let manual = call(
         &app,
         "POST",
@@ -259,6 +279,15 @@ async fn emby_playback_checkins_share_opaque_session_mapping_and_playstate() {
         .await
         .unwrap();
     assert_eq!(state, "ended");
+    let ended_ping = call(
+        &app,
+        "POST",
+        &format!("/Sessions/Playing/Ping?PlaySessionId={play_session_id}"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(ended_ping.status(), StatusCode::FORBIDDEN);
     let revoked: Option<time::OffsetDateTime> =
         sqlx::query_scalar("SELECT revoked_at FROM playback_stream_grants WHERE session_id=$1")
             .bind(internal_id)

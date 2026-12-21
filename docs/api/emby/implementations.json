@@ -61,5 +61,14 @@
     "negative_test": "crates/yunova-server/tests/playback_checkin.rs：无效日期与越权字段拒绝",
     "environment": "本地 PostgreSQL 18.7 集成测试",
     "evidence": "DatePlayed 按 yyyyMMddHHmmss 解析；目标版本时区语义待核验"
+  },
+  "POST /Sessions/Playing/Ping": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-008",
+    "implementation": "crates/yunova-server/src/playback/checkin.rs::ping",
+    "positive_test": "crates/yunova-server/tests/playback_checkin.rs：Ping 刷新会话活跃时间",
+    "negative_test": "crates/yunova-server/tests/playback_checkin.rs：未知和停止会话拒绝",
+    "environment": "本地 PostgreSQL 18.7 集成测试",
+    "evidence": "Ping 仅更新当前认证 server/user/device 的活跃会话"
   }
 }

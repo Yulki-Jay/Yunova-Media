@@ -2,7 +2,7 @@
 
 > 自动生成；执行 `python3 -I scripts/emby_contract.py rebuild` 重建，`python3 -I scripts/emby_contract.py check` 检查。不要手改生成文件。
 
-静态种子不是目标全量清单；447 项中 7 项有本地候选实现记录，其余未实现。候选状态不表示目标版本通过。YM-003 仅负责清单工具，不充当路由实现编号。条件性接口均保留，不因授权或环境缺失删除。
+静态种子不是目标全量清单；447 项中 8 项有本地候选实现记录，其余未实现。候选状态不表示目标版本通过。YM-003 仅负责清单工具，不充当路由实现编号。条件性接口均保留，不因授权或环境缺失删除。
 
 | method/path | operationId | 条件 | 实现 YM/位置 | 正向/异常测试 | 环境/证据 | 状态 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -298,7 +298,7 @@
 | POST /Sessions/Capabilities/Full | postSessionsCapabilitiesFull | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
 | POST /Sessions/Logout | postSessionsLogout | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
 | POST /Sessions/Playing | postSessionsPlaying | 待目标实例核对 | YM-008 / crates/yunova-server/src/playback/checkin.rs::start | crates/yunova-server/tests/playback_checkin.rs：Playing 建立检查 / crates/yunova-server/tests/playback_checkin.rs：未知 alias、跨用户/设备及片源不匹配拒绝 | 本地 PostgreSQL 18.7 集成测试 / opaque PlaySessionId 仅在认证的 server/user/device 范围内解析 | 候选实现（目标版本待核验） |
-| POST /Sessions/Playing/Ping | postSessionsPlayingPing | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
+| POST /Sessions/Playing/Ping | postSessionsPlayingPing | 待目标实例核对 | YM-008 / crates/yunova-server/src/playback/checkin.rs::ping | crates/yunova-server/tests/playback_checkin.rs：Ping 刷新会话活跃时间 / crates/yunova-server/tests/playback_checkin.rs：未知和停止会话拒绝 | 本地 PostgreSQL 18.7 集成测试 / Ping 仅更新当前认证 server/user/device 的活跃会话 | 候选实现（目标版本待核验） |
 | POST /Sessions/Playing/Progress | postSessionsPlayingProgress | 待目标实例核对 | YM-008 / crates/yunova-server/src/playback/checkin.rs::progress | crates/yunova-server/tests/playback_checkin.rs：进度持久化与 ticks 单位转换 / crates/yunova-server/tests/playback_checkin.rs：未知 alias、跨用户/设备及片源不匹配拒绝 | 本地 PostgreSQL 18.7 集成测试 / position/duration ticks 转换为毫秒进度持久化 | 候选实现（目标版本待核验） |
 | POST /Sessions/Playing/Stopped | postSessionsPlayingStopped | 待目标实例核对 | YM-008 / crates/yunova-server/src/playback/checkin.rs::stop | crates/yunova-server/tests/playback_checkin.rs：停止会话和 grant 撤销 / crates/yunova-server/tests/playback_checkin.rs：停止后不可恢复旧 alias | 本地 PostgreSQL 18.7 集成测试 / 会话完成、进度与 stream grant 撤销在同一事务内更新 | 候选实现（目标版本待核验） |
 | POST /Sessions/{Id}/Command | postSessionsByIdCommand | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
