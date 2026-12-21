@@ -10,7 +10,8 @@ type Props = { token: string; logout: () => void };
 
 export function Dashboard({ token, logout }: Props) {
   const [root, setRoot] = useState("");
-  const [selected, setSelected] = useState<{ item: MediaItem; versionId: string } | null>(null);
+  const [selectedItemId, setSelectedItemId] = useState<string | null>(null);
+  const [selectedPlayback, setSelectedPlayback] = useState<{ item: MediaItem; versionId: string } | null>(null);
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
   const [sourceError, setSourceError] = useState("");
@@ -38,6 +39,13 @@ export function Dashboard({ token, logout }: Props) {
     queryFn: () => api.items(token, search, page * PAGE_SIZE, PAGE_SIZE),
   });
   const rows = items.data?.Items ?? [];
+  const detail = useQuery({
+    queryKey: ["item", token, selectedItemId],
+    queryFn: () => api.item(token, selectedItemId!),
+    enabled: selectedItemId !== null,
+  });
+  const selectedItem = detail.data?.Item;
+  const playableVersions = (detail.data?.Versions ?? []).filter(version => version.FileKind === "video" && version.Status === "available");
   const total = items.data?.TotalRecordCount ?? 0;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
@@ -84,7 +92,7 @@ export function Dashboard({ token, logout }: Props) {
           <button className="ghost" onClick={() => void items.refetch()}>重试</button>
         </p>}
         <div className="items">
-          {rows.map(item => <button className="item" key={item.Id} onClick={() => setSelected({ item, versionId: item.VersionId })}>
+          {rows.map(item => <button className="item" key={item.Id} onClick={() => setSelectedItemId(item.Id)}>
             <strong>{item.Title}</strong><span>{item.MediaType}</span><small>播放</small>
           </button>)}
         </div>
@@ -98,7 +106,20 @@ export function Dashboard({ token, logout }: Props) {
           </div>
         </nav>
       </section>
-      {selected && <Player key={`${selected.item.Id}:${selected.versionId}`} token={token} item={selected.item} versionId={selected.versionId} onClose={() => setSelected(null)} />}
+      {selectedItemId && <section className="card detail" role="dialog" aria-labelledby="detail-title">
+        <header><div><p className="eyebrow">MEDIA DETAILS</p><h2 id="detail-title">{selectedItem?.Title ?? "作品详情"}</h2></div><button className="ghost" onClick={() => setSelectedItemId(null)}>关闭</button></header>
+        {detail.isLoading && <p className="muted">正在加载作品与版本…</p>}
+        {detail.error && <p className="error" role="alert">无法加载作品详情。<button className="ghost" onClick={() => void detail.refetch()}>重试</button></p>}
+        {selectedItem && detail.data && <>
+          <p className="muted">{selectedItem.MediaType} · {detail.data.Versions.filter(version => version.FileKind === "video").length} 个视频版本</p>
+          {playableVersions.length === 0 && <p className="muted">没有可播放的视频版本。</p>}
+          <div className="versions">{playableVersions.map(version => <button key={version.Id} className="version" onClick={() => { setSelectedItemId(null); setSelectedPlayback({ item: { ...selectedItem, VersionId: version.Id, FileKind: version.FileKind, VersionStatus: version.Status, ProbeStatus: version.ProbeStatus }, versionId: version.Id }); }}>
+            <strong>{version.RelativePath}</strong><span>{formatBytes(version.SizeBytes)} · 探测：{version.ProbeStatus}</span><small>播放此版本</small>
+          </button>)}</div>
+          {detail.data.Versions.some(version => version.FileKind === "subtitle") && <p className="muted">检测到 {detail.data.Versions.filter(version => version.FileKind === "subtitle" && version.Status === "available").length} 个可用外挂字幕；浏览器字幕选择尚未接入。</p>}
+        </>}
+      </section>}
+      {selectedPlayback && <Player key={`${selectedPlayback.item.Id}:${selectedPlayback.versionId}`} token={token} item={selectedPlayback.item} versionId={selectedPlayback.versionId} onClose={() => setSelectedPlayback(null)} />}
     </main>
   );
 }
@@ -140,4 +161,13 @@ function SourceRow({ token, source }: { token: string; source: Source }) {
     {scanError && <small className="error" role="alert">{scanError}</small>}
     {latest && <small>最近任务：{latest.TaskStatus ?? latest.Status} · {latest.FilesSeen} 个文件</small>}
   </div>;
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "大小未知";
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KiB", "MiB", "GiB", "TiB"];
+  let value = bytes; let index = -1;
+  do { value /= 1024; index += 1; } while (value >= 1024 && index < units.length - 1);
+  return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[index]}`;
 }

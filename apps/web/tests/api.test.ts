@@ -29,6 +29,17 @@ describe("YunovaApi", () => {
     await expect(new YunovaApi().sources("expired")).rejects.toEqual(expect.objectContaining({ status: 401, message: "登录已过期" } satisfies Partial<ApiError>));
   });
 
+  it("requests a specific media item's versions with authenticated scope", async () => {
+    const payload = { Item: { Id: "item-1", Title: "电影", MediaType: "video" }, Versions: [] };
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify(payload), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(new YunovaApi("http://localhost").item("secret", "item-1")).resolves.toEqual(payload);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://localhost/api/v1/media/items/item-1",
+      expect.objectContaining({ headers: expect.objectContaining({ "X-Emby-Token": "secret" }) }),
+    );
+  });
+
   it("returns null for an empty progress response", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
     await expect(new YunovaApi().progress("token", "item-id")).resolves.toBeNull();
