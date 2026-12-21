@@ -78,9 +78,16 @@ async fn run() -> Result<(), &'static str> {
     });
     tracing::info!(%address, "HTTP 服务已启动");
     let (worker_stop_tx, worker_stop_rx) = watch::channel(false);
+    let scan_stop_rx = worker_stop_rx.clone();
     let worker_pool = pool.clone();
-    let worker_task =
-        tokio::spawn(async move { worker::scan::run(worker_pool, worker_stop_rx).await });
+    let worker_task = tokio::spawn(async move {
+        worker::scan::run(worker_pool, scan_stop_rx).await;
+    });
+    let probe_pool = pool.clone();
+    let probe_stop_rx = worker_stop_rx.clone();
+    let probe_worker_task = tokio::spawn(async move {
+        worker::probe::run(probe_pool, probe_stop_rx).await;
+    });
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
     let server = axum::serve(listener, app).with_graceful_shutdown(async {
         let _ = stop_rx.await;
@@ -101,11 +108,16 @@ async fn run() -> Result<(), &'static str> {
         }
     }
     let _ = worker_stop_tx.send(true);
-    if tokio::time::timeout(Duration::from_secs(5), worker_task)
-        .await
-        .is_err()
-    {
-        tracing::warn!("扫描 worker 关闭超时");
+    for (name, task) in [
+        ("扫描 worker", worker_task),
+        ("媒体探测 worker", probe_worker_task),
+    ] {
+        if tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .is_err()
+        {
+            tracing::warn!("{name} 关闭超时");
+        }
     }
     // 若 SQL 仍未返回，连接池关闭同样有界。
     if tokio::time::timeout(Duration::from_secs(2), pool.close())

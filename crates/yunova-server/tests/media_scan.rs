@@ -133,6 +133,10 @@ async fn local_scan_is_incremental_and_does_not_follow_symlinks() {
         pool: pool.clone(),
         health_timeout: Duration::from_millis(200),
     });
+    let probe_path = std::env::var("TEST_FFPROBE_PATH").ok();
+    if let Some(path) = probe_path.as_ref() {
+        unsafe { std::env::set_var("YUNOVA_FFPROBE", path); }
+    }
     let (worker_stop, worker_handle) = start_worker(&pool).await;
     let (status, source) = http(
         &app,
@@ -176,6 +180,20 @@ async fn local_scan_is_incremental_and_does_not_follow_symlinks() {
         .await
         .unwrap();
     assert_eq!(titles, vec!["Movie"]);
+    let probe_status: String = sqlx::query_scalar(
+        "SELECT probe_status FROM media_versions WHERE source_id=$1 AND file_kind='video'",
+    )
+    .bind(Uuid::parse_str(&source_id).unwrap())
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(
+        matches!(
+            probe_status.as_str(),
+            "pending" | "unavailable" | "failed" | "available"
+        ),
+        "probe must report a recognized status: {probe_status}"
+    );
 
     fs::remove_file(root.join("Movie.mp4")).unwrap();
     let (status, scan) = http(
@@ -211,6 +229,7 @@ async fn local_scan_is_incremental_and_does_not_follow_symlinks() {
     fs::remove_file(outside).unwrap();
     let _ = worker_stop.send(true);
     worker_handle.await.unwrap();
+    if probe_path.is_some() { unsafe { std::env::remove_var("YUNOVA_FFPROBE"); } }
     pool.close().await;
 }
 

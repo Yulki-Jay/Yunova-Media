@@ -10,6 +10,7 @@ export function Player({ token, item, versionId, onClose }: { token: string; ite
   const session = useRef<PlaybackSession | null>(null);
   const resumeApplied = useRef(false);
   const [activeSession, setActiveSession] = useState<PlaybackSession | null>(null);
+  const [readyToCreate, setReadyToCreate] = useState(false);
   const [streamToken, setStreamToken] = useState("");
   const [message, setMessage] = useState("");
   const cache = useQueryClient();
@@ -32,9 +33,9 @@ export function Player({ token, item, versionId, onClose }: { token: string; ite
     }
   };
   useEffect(() => {
-    if (resume.isLoading || resume.error || session.current || create.isPending) return;
+    if (!resume.isFetched || resume.error || session.current || create.isPending || readyToCreate) return;
     create.mutate();
-  }, [item.Id, versionId, resume.isLoading, resume.error]);
+  }, [item.Id, versionId, resume.isFetched, resume.error, readyToCreate]);
   useEffect(() => {
     if (!session.current) return;
     const refresh = window.setInterval(async () => {
@@ -46,7 +47,7 @@ export function Player({ token, item, versionId, onClose }: { token: string; ite
   }, [token, versionId, activeSession]);
   return <section className="player card"><header><div><p className="eyebrow">NOW PLAYING</p><h2>{item.Title}</h2></div><button className="ghost" onClick={() => { void send("stopped"); onClose(); }}>关闭</button></header>
     {resume.isLoading && <p className="muted">正在读取续播位置…</p>}
-    {resume.error && <p className="error">无法读取续播记录。</p>}
+    {resume.error && <p className="error">无法读取续播记录。<button className="ghost" onClick={() => { setReadyToCreate(false); void resume.refetch(); }}>重试</button><button onClick={() => setReadyToCreate(true)}>从头开始</button></p>}
     {message && <p className="error" role="status">{message}</p>}
     <video ref={video} controls playsInline preload="metadata" src={streamToken ? api.streamUrl(versionId, streamToken) : undefined}
       onLoadedMetadata={() => { if (!resumeApplied.current && resume.data && video.current) { resumeApplied.current = true; video.current.currentTime = resume.data.positionMs / 1000; } }}

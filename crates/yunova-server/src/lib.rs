@@ -3,7 +3,9 @@ pub mod config;
 pub mod db;
 pub mod emby;
 pub mod media;
+pub mod metadata;
 pub mod playback;
+pub mod probe_media;
 pub mod tasks;
 pub mod worker;
 

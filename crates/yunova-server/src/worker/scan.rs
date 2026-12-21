@@ -507,7 +507,7 @@ async fn persist(
                 .push_bind(value.size_bytes)
                 .push_bind(value.mtime_ns)
                 .push_bind("available")
-                .push_bind("unavailable")
+                .push_bind("pending")
                 .push_bind(value.run_id);
         });
         query.push(" ON CONFLICT(source_id,relative_path) DO UPDATE SET item_id=COALESCE(EXCLUDED.item_id,media_versions.item_id),file_kind=EXCLUDED.file_kind,size_bytes=EXCLUDED.size_bytes,mtime_ns=EXCLUDED.mtime_ns,status='available',last_seen_run_id=EXCLUDED.last_seen_run_id,updated_at=clock_timestamp()");
@@ -529,6 +529,22 @@ async fn persist(
             retryable: true,
             code: "media_write_failed",
         })?;
+        for version in chunk.iter().filter(|version| version.file_kind == "video") {
+            let _ = tasks::enqueue(
+                pool,
+                "media.probe",
+                serde_json::json!({"version_id": version.id}),
+                Some(&format!(
+                    "media-probe:{}:{}:{}",
+                    version.source_id, version.relative_path, version.size_bytes
+                )),
+                tasks::EnqueueOptions {
+                    priority: 0,
+                    ..Default::default()
+                },
+            )
+            .await;
+        }
     }
     let stable = verify_root(source).is_ok() && fs::canonicalize(&root).is_ok_and(|v| v == root);
     let complete = walked.complete && stable;

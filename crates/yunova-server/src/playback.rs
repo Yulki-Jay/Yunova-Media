@@ -1,4 +1,6 @@
-//! Minimal direct-play session and HTTP Range transport for managed local files.
+//! Playback session, stream and PlaybackInfo routes.
+pub(crate) mod info;
+
 use std::{
     io::{ErrorKind, SeekFrom},
     path::PathBuf,
@@ -75,6 +77,15 @@ struct ProgressSummary {
     session_order: i64,
 }
 
+pub(super) fn response(value: impl Serialize, status: StatusCode) -> Response {
+    (
+        status,
+        [(header::CACHE_CONTROL, "no-store")],
+        axum::Json(value),
+    )
+        .into_response()
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionCreated {
@@ -92,6 +103,8 @@ struct StreamQuery {
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .merge(info::versioned_routes())
+        .merge(info::emby_routes())
         .route("/api/v1/playback/sessions", post(start_session))
         .route(
             "/api/v1/playback/sessions/{id}/progress",
