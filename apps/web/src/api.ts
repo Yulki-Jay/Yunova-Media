@@ -2,6 +2,7 @@ export type Source = { Id: string; RootPath: string; CanonicalRoot: string; Stat
 export type ScanStatus = { Id: string; SourceId: string; Generation: number; Status: string; FilesSeen: number; FilesChanged: number; FilesMissing: number; TaskStatus?: string; Attempts?: number; LastError?: string | null };
 export type MediaItem = { Id: string; Title: string; MediaType: string };
 export type ItemPage = { Items: MediaItem[]; TotalRecordCount: number; StartIndex: number };
+export type PlaybackSession = { id: string; itemId: string; versionId: string; state: string; positionMs: number; durationMs: number; sequence: number };
 
 export class ApiError extends Error { constructor(readonly status: number, message: string) { super(message); } }
 export class YunovaApi {
@@ -17,4 +18,6 @@ export class YunovaApi {
   startScan(token: string, sourceId: string) { return this.request<{ ScanId: string; TaskId: string; Status: string }>(`/api/v1/media/sources/${sourceId}/scan`, { method: "POST", headers: { "X-Emby-Token": token } }); }
   scanStatus(token: string, sourceId: string) { return this.request<ScanStatus[]>(`/api/v1/media/sources/${sourceId}/scan-status`, { headers: { "X-Emby-Token": token } }); }
   items(token: string, search = "") { return this.request<ItemPage>(`/api/v1/media/items?Limit=50&SearchTerm=${encodeURIComponent(search)}`, { headers: { "X-Emby-Token": token } }); }
+  startPlayback(token: string, itemId: string, versionId: string, durationMs = 0) { return this.request<PlaybackSession>("/api/v1/playback/sessions", { method: "POST", headers: { "X-Emby-Token": token }, body: JSON.stringify({ itemId, versionId, durationMs }) }); }
+  reportPlayback(token: string, sessionId: string, positionMs: number, sequence: number, state: string) { return this.request<PlaybackSession>(`/api/v1/playback/sessions/${sessionId}/progress`, { method: "POST", headers: { "X-Emby-Token": token }, body: JSON.stringify({ sessionId, positionMs, sequence, state }) }); }
 }
