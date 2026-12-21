@@ -1,0 +1,13 @@
+{
+  "url": "https://swagger.emby.media/openapi.json",
+  "collected_on": "2026-12-21",
+  "snapshot": "snapshots/openapi-4.1.1.0.json",
+  "sha256": "475716b917e1397a09c7be3c154fe84c7ada6770bde4603678b6275145d1988a",
+  "bytes": 2012502,
+  "last_modified": "Mon, 08 Jun 2020 21:54:15 GMT",
+  "etag": "\"1eb556-5a799a6e00ccf\"",
+  "declared_version": "4.1.1.0",
+  "target_version": "4.10.3.0",
+  "terms": "https://emby.media/terms",
+  "usage": "官方公开静态契约的原样证据存档；保留上游归属与条款，不视为开源许可或目标版本完整契约。不执行下载内容、不访问其中 servers URL。"
+}
