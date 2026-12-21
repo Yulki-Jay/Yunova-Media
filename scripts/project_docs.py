@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import re
+import unicodedata
 import subprocess
 from urllib.parse import unquote, urlsplit
 
@@ -48,6 +49,112 @@ def generated(root: Path) -> dict[str, str]:
     return {'docs/status.md': '\n'.join(status) + '\n', 'CHANGELOG.md': '\n'.join(changes) + '\n'}
 
 
+def markdown_link_targets(text: str):
+    """Yield inline-link destinations while accepting balanced parentheses in paths."""
+    marker = re.compile(r'\[[^\]\n]*\]\(')
+    cursor = 0
+    while match := marker.search(text, cursor):
+        index = match.end()
+        while index < len(text) and text[index].isspace():
+            index += 1
+        if index >= len(text):
+            break
+        if text[index] == '<':
+            end = index + 1
+            escaped = False
+            while end < len(text):
+                char = text[end]
+                if escaped:
+                    escaped = False
+                elif char == '\\':
+                    escaped = True
+                elif char == '>':
+                    break
+                end += 1
+            if end >= len(text):
+                cursor = index + 1
+                continue
+            target = text[index + 1:end]
+            cursor = end + 1
+            yield target
+            continue
+
+        begin = index
+        depth = 0
+        escaped = False
+        while index < len(text):
+            char = text[index]
+            if escaped:
+                escaped = False
+            elif char == '\\':
+                escaped = True
+            elif char == '(':
+                depth += 1
+            elif char == ')':
+                if depth == 0:
+                    break
+                depth -= 1
+            elif char.isspace() and depth == 0:
+                break
+            index += 1
+        if index == len(text) or depth != 0:
+            cursor = max(index, begin + 1)
+            continue
+        target = text[begin:index]
+        # Skip an optional title and the rest of this link; the target is already known.
+        close = index
+        quoted = False
+        escaped = False
+        while close < len(text):
+            char = text[close]
+            if escaped:
+                escaped = False
+            elif char == '\\':
+                escaped = True
+            elif char in ('"', "'"):
+                quoted = not quoted
+            elif char == ')' and not quoted:
+                break
+            close += 1
+        cursor = close + 1
+        yield target
+
+
+def github_heading_slug(title: str) -> str:
+    """Approximate GitHub's heading slug while retaining Unicode letters."""
+    title = re.sub(r'\s+#+\s*$', '', title.strip()).casefold()
+    slug = []
+    pending_dash = False
+    for char in title:
+        if char.isspace():
+            pending_dash = bool(slug)
+            continue
+        category = unicodedata.category(char)
+        if char in '-_' or category[0] in {'L', 'M', 'N'}:
+            if pending_dash and slug and slug[-1] != '-':
+                slug.append('-')
+            slug.append(char)
+            pending_dash = False
+    return ''.join(slug).strip('-')
+
+
+def anchors(path: Path) -> set[str]:
+    try:
+        text = path.read_text(encoding='utf-8')
+    except (OSError, UnicodeError):
+        return set()
+    found = set(re.findall(r'\b(?:id|name)\s*=\s*["\']([^"\']+)', text, re.I))
+    for line in text.splitlines():
+        heading = re.match(r'^\s{0,3}#{1,6}\s+(.+?)\s*$', line)
+        if heading:
+            explicit = re.search(r'\s*\{#([^}]+)\}\s*$', heading[1])
+            title = heading[1][:explicit.start()] if explicit else heading[1]
+            found.add(github_heading_slug(title))
+            if explicit:
+                found.add(explicit[1])
+    return found
+
+
 def check_links(root: Path) -> list[str]:
     errors = []
     paths = [root / 'README.md', root / 'CLAUDE.md', root / 'CHANGELOG.md', *sorted((root / 'docs').rglob('*.md'))]
@@ -58,13 +165,20 @@ def check_links(root: Path) -> list[str]:
         # 代码块里的示例不是文档链接；内联代码同样排除。
         text = re.sub(r'```.*?```', '', path.read_text(), flags=re.S)
         text = re.sub(r'`[^`\n]+`', '', text)
-        for target in re.findall(r'\[[^\]\n]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)', text):
-            parsed = urlsplit(target.strip('<>'))
-            if parsed.scheme or parsed.netloc or not parsed.path:
+        for target in markdown_link_targets(text):
+            try:
+                parsed = urlsplit(target.strip('<>'))
+            except ValueError:
+                errors.append(f'{path.relative_to(root)}: 无效本地链接 {target}')
                 continue
-            resolved = (path.parent / unquote(parsed.path)).resolve()
+            if parsed.scheme or parsed.netloc:
+                continue
+            resolved = (path.parent / unquote(parsed.path)).resolve() if parsed.path else path.resolve()
             if not resolved.is_relative_to(root.resolve()) or not resolved.exists():
                 errors.append(f'{path.relative_to(root)}: 无效本地链接 {target}')
+                continue
+            if parsed.fragment and unquote(parsed.fragment) not in anchors(resolved):
+                errors.append(f'{path.relative_to(root)}: 无效本地锚点 {target}')
     return errors
 
 

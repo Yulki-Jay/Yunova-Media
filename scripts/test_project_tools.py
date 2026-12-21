@@ -119,6 +119,33 @@ class DocsTests(unittest.TestCase):
         self.assertEqual(project_docs.check_links(project_docs.ROOT), [])
         self.assertGreaterEqual(len(project_docs.features(project_docs.ROOT)), 1)
 
+    def test_links_check_anchors_and_balanced_parentheses(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'docs').mkdir()
+            (root / 'README.md').write_text(
+                '# Home\n\n[heading](#home)\n[other](docs/target.md#target-heading)\n[file](docs/a(b).md)\n'
+            )
+            (root / 'CLAUDE.md').write_text('# Rules\n')
+            (root / 'CHANGELOG.md').write_text('# Changes\n')
+            (root / 'docs/target.md').write_text('# Target Heading\n')
+            (root / 'docs/a(b).md').write_text('# Parentheses\n')
+            self.assertEqual(project_docs.check_links(root), [])
+
+    def test_links_check_missing_anchors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'docs').mkdir()
+            (root / 'README.md').write_text(
+                '[missing](#not-there)\n[other](docs/target.md#also-missing)\n'
+            )
+            (root / 'CLAUDE.md').write_text('# Rules\n')
+            (root / 'CHANGELOG.md').write_text('# Changes\n')
+            (root / 'docs/target.md').write_text('# Target\n')
+            errors = project_docs.check_links(root)
+            self.assertEqual(len(errors), 2)
+            self.assertTrue(all('锚点' in error for error in errors))
+
     def test_missing_feature_fields(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
