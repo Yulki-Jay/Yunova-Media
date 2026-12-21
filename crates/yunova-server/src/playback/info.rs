@@ -95,7 +95,7 @@ async fn select_source(
     item_id: Uuid,
     version_id: Option<Uuid>,
 ) -> Result<Source, AuthError> {
-    sqlx::query_as("SELECT v.id AS version_id,v.relative_path,s.canonical_root,v.size_bytes,v.duration_ms,v.video_codec,v.audio_codec,v.width,v.height FROM media_versions v JOIN media_sources s ON s.id=v.source_id JOIN media_items i ON i.id=v.item_id AND i.server_id=s.server_id WHERE i.id=$1 AND i.server_id=$2 AND v.status='available' AND v.file_kind='video' AND ($3::uuid IS NULL OR v.id=$3) ORDER BY v.id LIMIT 1")
+    sqlx::query_as("SELECT i.id AS item_id,v.id AS version_id,v.relative_path,s.canonical_root,v.size_bytes,v.duration_ms,v.video_codec,v.audio_codec,v.width,v.height FROM media_versions v JOIN media_sources s ON s.id=v.source_id JOIN media_items i ON i.id=v.item_id AND i.server_id=s.server_id WHERE i.id=$1 AND i.server_id=$2 AND v.status='available' AND v.file_kind='video' AND ($3::uuid IS NULL OR v.id=$3) ORDER BY v.id LIMIT 1")
         .bind(item_id).bind(context.server_id).bind(version_id).fetch_optional(pool).await.map_err(|_| AuthError::Unavailable)?.ok_or(AuthError::Forbidden)
 }
 
@@ -131,13 +131,15 @@ async fn emby_get_playback_info(
     Path(item_id): Path<Uuid>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Response, AuthError> {
-    let requested = query.get("UserId").ok_or(AuthError::BadRequest)?;
-    let requested = Uuid::parse_str(requested).map_err(|_| AuthError::BadRequest)?;
-    if requested != context.user_id && !context.is_admin {
+    let requested = query
+        .get("UserId")
+        .map(|value| Uuid::parse_str(value).map_err(|_| AuthError::BadRequest))
+        .transpose()?;
+    if requested.is_some_and(|user_id| user_id != context.user_id) && !context.is_admin {
         return Err(AuthError::Forbidden);
     }
     let target = AuthContext {
-        user_id: requested,
+        user_id: requested.unwrap_or(context.user_id),
         ..context.clone()
     };
     let source = select_source(&state.pool, &target, item_id, None).await?;
@@ -176,13 +178,17 @@ async fn emby_post_playback_info(
     let source = select_source(&state.pool, &target, item_id, request.media_source_id).await?;
     let _slot = acquire_slot().await?;
     let direct_play = request.enable_direct_play && supports_direct_play(&source);
-    let direct_stream = request.enable_direct_stream;
-    let _ = (
-        request.enable_transcoding,
-        request.is_playback,
-        request.auto_open_live_stream,
-    );
-    if direct_play || direct_stream {
+    let is_playback = request.is_playback;
+    if direct_play && request.enable_direct_stream && is_playback {
+        return emby_response(source).await;
+    }
+    if request.enable_transcoding || request.auto_open_live_stream {
+        return Ok(response(
+            json!({"ErrorCode":"NoCompatibleStream","MediaSources":[],"PlaySessionId":Uuid::new_v4()}),
+            StatusCode::OK,
+        ));
+    }
+    if direct_play {
         emby_response(source).await
     } else {
         Ok(response(
@@ -194,13 +200,17 @@ async fn emby_post_playback_info(
 
 async fn emby_response(source: Source) -> Result<Response, AuthError> {
     let path = PathBuf::from(&source.canonical_root).join(&source.relative_path);
-    let streams = [
-        source.video_codec.as_ref().map(|codec| json!({"Type":"Video","Codec":codec,"Width":source.width,"Height":source.height,"IsDefault":true})),
-        source.audio_codec.as_ref().map(|codec| json!({"Type":"Audio","Codec":codec,"IsDefault":true})),
-    ].into_iter().flatten().collect::<Vec<_>>();
+    let mut streams = Vec::new();
+    if let Some(codec) = source.video_codec.as_ref() {
+        streams.push(json!({"Type":"Video","Codec":codec,"Index":0,"Width":source.width,"Height":source.height,"IsDefault":true}));
+    }
+    if let Some(codec) = source.audio_codec.as_ref() {
+        streams.push(json!({"Type":"Audio","Codec":codec,"Index":0,"IsDefault":true}));
+    }
     let direct = supports_direct_play(&source);
+    let uri = format!("/api/v1/playback/stream/{}", source.version_id);
     Ok(response(
-        json!({"MediaSources":[{"Id":source.version_id,"Path":path,"Protocol":"Http","Name":path.file_name().and_then(|v|v.to_str()).unwrap_or("Media"),"Container":path.extension().and_then(|value|value.to_str()).unwrap_or(""),"Size":source.size_bytes,"RunTimeTicks":source.duration_ms.unwrap_or(0).saturating_mul(10_000),"SupportsDirectPlay":direct,"SupportsDirectStream":true,"SupportsTranscoding":false,"MediaStreams":streams}],"PlaySessionId":Uuid::new_v4()}),
+        json!({"MediaSources":[{"Id":source.version_id,"Path":uri,"Protocol":"Http","EncoderProtocol":"Http","Type":"Default","Name":path.file_name().and_then(|v|v.to_str()).unwrap_or("Media"),"Container":path.extension().and_then(|value|value.to_str()).unwrap_or(""),"Formats":[path.extension().and_then(|value|value.to_str()).unwrap_or("")],"Size":source.size_bytes,"RunTimeTicks":source.duration_ms.unwrap_or(0).saturating_mul(10_000),"IsRemote":false,"DefaultAudioStreamIndex":if source.audio_codec.is_some(){Some(0)}else{None},"DefaultSubtitleStreamIndex":null,"SupportsDirectPlay":direct,"SupportsDirectStream":true,"SupportsTranscoding":false,"MediaStreams":streams}],"PlaySessionId":Uuid::new_v4()}),
         StatusCode::OK,
     ))
 }
@@ -224,5 +234,12 @@ mod tests {
         assert!(supports_direct_play(&make(Some("h264"), Some("aac"))));
         assert!(!supports_direct_play(&make(None, Some("aac"))));
         assert!(!supports_direct_play(&make(Some("hevc"), Some("aac"))));
+    }
+    #[test]
+    fn playback_info_request_defaults_direct_play_but_not_transcoding() {
+        let request: PlaybackInfoRequest = serde_json::from_str("{}").unwrap();
+        assert!(request.enable_direct_play);
+        assert!(request.enable_direct_stream);
+        assert!(!request.enable_transcoding);
     }
 }

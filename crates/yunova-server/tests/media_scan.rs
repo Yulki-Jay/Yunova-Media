@@ -182,6 +182,12 @@ async fn local_scan_is_incremental_and_does_not_follow_symlinks() {
         .await
         .unwrap();
     assert_eq!(titles, vec!["Movie"]);
+    let probe_queued: i64 = sqlx::query_scalar("SELECT count(*) FROM task_queue WHERE kind='media.probe' AND status IN ('queued','running')")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        probe_queued, 1,
+        "video scan atomically queues a durable probe task"
+    );
     let probe_status: String = sqlx::query_scalar(
         "SELECT probe_status FROM media_versions WHERE source_id=$1 AND file_kind='video'",
     )

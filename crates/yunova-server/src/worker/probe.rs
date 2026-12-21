@@ -31,7 +31,7 @@ pub async fn run(pool: PgPool, mut shutdown: watch::Receiver<bool>) {
 pub async fn process_pending(pool: &PgPool) -> Result<u64, sqlx::Error> {
     let worker = format!("media-probe-{}", Uuid::new_v4());
     let mut completed = 0;
-    for _ in 0..4 {
+    for _ in 0..2 {
         let task = match crate::tasks::claim_kind(
             pool,
             "media.probe",
@@ -60,11 +60,25 @@ pub async fn process_pending(pool: &PgPool) -> Result<u64, sqlx::Error> {
             .await?;
             continue;
         };
-        let row:Option<(String,String)>=sqlx::query_as("SELECT v.relative_path,s.canonical_root FROM media_versions v JOIN media_sources s ON s.id=v.source_id WHERE v.id=$1 AND v.status='available' AND v.file_kind='video'").bind(version_id).fetch_optional(pool).await?;
-        let Some((relative, root)) = row else {
+        let expected_size = task
+            .payload
+            .get("size_bytes")
+            .and_then(serde_json::Value::as_i64)
+            .ok_or_else(|| sqlx::Error::Protocol("invalid probe size".into()))?;
+        let expected_mtime = task
+            .payload
+            .get("mtime_ns")
+            .and_then(serde_json::Value::as_i64)
+            .ok_or_else(|| sqlx::Error::Protocol("invalid probe mtime".into()))?;
+        let row:Option<(String,String,i64,i64)>=sqlx::query_as("SELECT v.relative_path,s.canonical_root,v.size_bytes,v.mtime_ns FROM media_versions v JOIN media_sources s ON s.id=v.source_id WHERE v.id=$1 AND v.status='available' AND v.file_kind='video'").bind(version_id).fetch_optional(pool).await?;
+        let Some((relative, root, actual_size, actual_mtime)) = row else {
             let _ = crate::tasks::complete_attempt(pool, task.id, &worker, task.attempts).await?;
             continue;
         };
+        if actual_size != expected_size || actual_mtime != expected_mtime {
+            let _ = crate::tasks::complete_attempt(pool, task.id, &worker, task.attempts).await?;
+            continue;
+        }
         let permit = PROBE_LIMIT
             .acquire()
             .await
@@ -82,8 +96,8 @@ pub async fn process_pending(pool: &PgPool) -> Result<u64, sqlx::Error> {
                 let mut tx = pool.begin().await?;
                 let fenced=sqlx::query_scalar::<_,i32>("SELECT 1 FROM task_queue WHERE id=$1 AND lease_owner=$2 AND attempts=$3 AND status='running' AND lease_until>clock_timestamp() FOR UPDATE").bind(task.id).bind(&worker).bind(task.attempts).fetch_optional(&mut *tx).await?.is_some();
                 if fenced {
-                    sqlx::query("UPDATE media_versions SET probe_status='available',probe_json=$2,duration_ms=$3,video_codec=$4,audio_codec=$5,width=$6,height=$7,updated_at=clock_timestamp() WHERE id=$1 AND status='available'")
-                        .bind(version_id).bind(value).bind(probe.duration_ms()).bind(probe.video_codec()).bind(probe.audio_codec()).bind(probe.dimensions().map(|v|v.0)).bind(probe.dimensions().map(|v|v.1)).execute(&mut *tx).await?;
+                    sqlx::query("UPDATE media_versions SET probe_status='available',probe_json=$2,duration_ms=$3,video_codec=$4,audio_codec=$5,width=$6,height=$7,updated_at=clock_timestamp() WHERE id=$1 AND status='available' AND size_bytes=$8 AND mtime_ns=$9")
+                        .bind(version_id).bind(value).bind(probe.duration_ms()).bind(probe.video_codec()).bind(probe.audio_codec()).bind(probe.dimensions().map(|v|v.0)).bind(probe.dimensions().map(|v|v.1)).bind(expected_size).bind(expected_mtime).execute(&mut *tx).await?;
                     let _ =
                         crate::tasks::complete_attempt(&mut *tx, task.id, &worker, task.attempts)
                             .await?;

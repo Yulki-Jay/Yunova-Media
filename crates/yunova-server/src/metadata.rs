@@ -100,3 +100,24 @@ mod tests {
         assert_eq!(value.dimensions(), Some((1920, 1080)));
     }
 }
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+    #[test]
+    fn rejects_symlink_and_directory_paths() {
+        let root = std::env::temp_dir().join(format!("probe-path-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("media.mp4");
+        std::fs::write(&file, b"sample").unwrap();
+        assert!(validate_probe_path(&file).is_ok());
+        assert_eq!(validate_probe_path(&root), Err("media_path_invalid"));
+        #[cfg(unix)]
+        {
+            let link = root.join("link.mp4");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert_eq!(validate_probe_path(&link), Err("media_path_invalid"));
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

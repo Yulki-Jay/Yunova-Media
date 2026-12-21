@@ -526,24 +526,31 @@ async fn persist(
                 code: "media_write_failed",
             })?;
         for version in chunk.iter().filter(|version| version.file_kind == "video") {
-            tasks::enqueue_with_executor(
-                &mut *tx,
-                "media.probe",
-                serde_json::json!({"version_id": version.id}),
-                Some(&format!(
-                    "media-probe:{}:{}:{}:{}",
-                    version.source_id, version.relative_path, version.size_bytes, version.mtime_ns
-                )),
-                tasks::EnqueueOptions {
-                    priority: 0,
-                    ..Default::default()
-                },
-            )
-            .await
-            .map_err(|_| WorkerError {
-                retryable: true,
-                code: "probe_enqueue_failed",
-            })?;
+            if old.get(&version.relative_path).is_none_or(|previous| {
+                previous.1 != version.size_bytes || previous.2 != version.mtime_ns
+            }) {
+                tasks::enqueue_with_executor(
+                    &mut *tx,
+                    "media.probe",
+                    serde_json::json!({"version_id": version.id, "size_bytes": version.size_bytes, "mtime_ns": version.mtime_ns}),
+                    Some(&format!(
+                        "media-probe:{}:{}:{}:{}",
+                        version.source_id,
+                        version.relative_path,
+                        version.size_bytes,
+                        version.mtime_ns
+                    )),
+                    tasks::EnqueueOptions {
+                        priority: 0,
+                        ..Default::default()
+                    },
+                )
+                .await
+                .map_err(|_| WorkerError {
+                    retryable: true,
+                    code: "probe_enqueue_failed",
+                })?;
+            }
         }
         tx.commit().await.map_err(|_| WorkerError {
             retryable: true,
