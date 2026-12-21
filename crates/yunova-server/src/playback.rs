@@ -1,6 +1,6 @@
 //! Playback session, stream and PlaybackInfo routes.
 pub(crate) mod info;
-pub(crate) mod worker;
+pub mod worker;
 
 use std::{
     io::{ErrorKind, SeekFrom},

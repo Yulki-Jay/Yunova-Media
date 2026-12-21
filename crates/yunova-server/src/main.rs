@@ -4,7 +4,7 @@ use std::{io::Read, process::ExitCode, time::Duration};
 
 use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
-use yunova_server::{AppState, auth, config::Config, db, router, worker};
+use yunova_server::{AppState, auth, config::Config, db, playback, router, worker};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -88,6 +88,11 @@ async fn run() -> Result<(), &'static str> {
     let probe_worker_task = tokio::spawn(async move {
         worker::probe::run(probe_pool, probe_stop_rx).await;
     });
+    let playback_pool = pool.clone();
+    let playback_stop_rx = worker_stop_rx.clone();
+    let playback_worker_task = tokio::spawn(async move {
+        playback::worker::run(playback_pool, playback_stop_rx).await;
+    });
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel();
     let server = axum::serve(listener, app).with_graceful_shutdown(async {
         let _ = stop_rx.await;
@@ -111,6 +116,7 @@ async fn run() -> Result<(), &'static str> {
     for (name, task) in [
         ("扫描 worker", worker_task),
         ("媒体探测 worker", probe_worker_task),
+        ("播放会话 worker", playback_worker_task),
     ] {
         if tokio::time::timeout(Duration::from_secs(5), task)
             .await

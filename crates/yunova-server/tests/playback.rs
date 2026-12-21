@@ -7,7 +7,7 @@ use axum::{
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use tower::ServiceExt;
 use uuid::Uuid;
-use yunova_server::{AppState, auth, db, router};
+use yunova_server::{AppState, auth, db, playback, router};
 
 async fn pool() -> PgPool {
     let url = std::env::var("TEST_DATABASE_URL").expect("TEST_DATABASE_URL required");
@@ -18,6 +18,65 @@ async fn pool() -> PgPool {
         .unwrap();
     db::migrate(&pool).await.unwrap();
     pool
+}
+
+#[tokio::test]
+#[ignore = "需要专用 PostgreSQL 18，设置 TEST_DATABASE_URL"]
+async fn idle_sessions_are_stopped_and_stream_grants_revoked() {
+    let pool = pool().await;
+    let server = auth::server(&pool).await.unwrap();
+    let uid = Uuid::new_v4();
+    let did = Uuid::new_v4();
+    let item = Uuid::new_v4();
+    let source = Uuid::new_v4();
+    let version = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,server_id,name,password_hash,is_admin,is_hidden) VALUES($1,$2,$3,'',FALSE,FALSE)").bind(uid).bind(server.id).bind(format!("cleanup-{uid}")).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO devices(id,server_id,device_id,client,device_name,version) VALUES($1,$2,$3,'test','test','test')").bind(did).bind(server.id).bind(format!("cleanup-{uid}")).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO media_items(id,server_id,title,media_type) VALUES($1,$2,'idle','video')",
+    )
+    .bind(item)
+    .bind(server.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let root = std::env::temp_dir().join(format!("cleanup-{uid}"));
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("x.mp4"), b"123").unwrap();
+    sqlx::query(
+        "INSERT INTO media_sources(id,server_id,root_path,canonical_root) VALUES($1,$2,$3,$3)",
+    )
+    .bind(source)
+    .bind(server.id)
+    .bind(root.to_string_lossy().to_string())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO media_versions(id,item_id,source_id,relative_path,file_kind,size_bytes,mtime_ns,status,probe_status) VALUES($1,$2,$3,'x.mp4','video',3,0,'available','unavailable')").bind(version).bind(item).bind(source).execute(&pool).await.unwrap();
+    let session = Uuid::new_v4();
+    sqlx::query("INSERT INTO playback_sessions(id,server_id,user_id,device_id,item_id,version_id,last_reported_at) VALUES($1,$2,$3,$4,$5,$6,clock_timestamp()-INTERVAL '1 hour')").bind(session).bind(server.id).bind(uid).bind(did).bind(item).bind(version).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO playback_stream_grants(id,session_id,server_id,user_id,device_id,version_id,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,clock_timestamp()+INTERVAL '1 hour')").bind(Uuid::new_v4()).bind(session).bind(server.id).bind(uid).bind(did).bind(version).bind(auth::token_hash("probe-token")).execute(&pool).await.unwrap();
+    assert_eq!(
+        playback::worker::expire_idle_sessions(&pool, Duration::from_secs(30 * 60))
+            .await
+            .unwrap(),
+        1
+    );
+    let state: String = sqlx::query_scalar("SELECT state FROM playback_sessions WHERE id=$1")
+        .bind(session)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let revoked: Option<time::OffsetDateTime> =
+        sqlx::query_scalar("SELECT revoked_at FROM playback_stream_grants WHERE session_id=$1")
+            .bind(session)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(state, "stopped");
+    assert!(revoked.is_some());
+    fs::remove_dir_all(root).unwrap();
+    pool.close().await;
 }
 
 #[tokio::test]
