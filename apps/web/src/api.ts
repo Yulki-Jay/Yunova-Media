@@ -9,7 +9,7 @@ export class YunovaApi {
   constructor(private readonly base = "") {}
   private async request<T>(path: string, init: RequestInit = {}): Promise<T> {
     const response = await fetch(`${this.base}${path}`, { ...init, headers: { "Content-Type": "application/json", ...(init.headers ?? {}) } });
-    if (!response.ok) throw new ApiError(response.status, response.status === 401 ? "登录已过期" : `请求失败 (${response.status})`);
+    if (!response.ok && response.status !== 204) throw new ApiError(response.status, response.status === 401 ? "登录已过期" : `请求失败 (${response.status})`);
     return response.status === 204 ? (undefined as T) : (await response.json() as T);
   }
   login(username: string, password: string) { return this.request<{ AccessToken: string; User: { Id: string; Name: string } }>("/Users/AuthenticateByName", { method: "POST", body: JSON.stringify({ Username: username, Pw: password }) }); }
@@ -20,4 +20,7 @@ export class YunovaApi {
   items(token: string, search = "") { return this.request<ItemPage>(`/api/v1/media/items?Limit=50&SearchTerm=${encodeURIComponent(search)}`, { headers: { "X-Emby-Token": token } }); }
   startPlayback(token: string, itemId: string, versionId: string, durationMs = 0) { return this.request<PlaybackSession>("/api/v1/playback/sessions", { method: "POST", headers: { "X-Emby-Token": token }, body: JSON.stringify({ itemId, versionId, durationMs }) }); }
   reportPlayback(token: string, sessionId: string, positionMs: number, sequence: number, state: string) { return this.request<PlaybackSession>(`/api/v1/playback/sessions/${sessionId}/progress`, { method: "POST", headers: { "X-Emby-Token": token }, body: JSON.stringify({ sessionId, positionMs, sequence, state }) }); }
+  async progress(token: string, itemId: string) { try { return await this.request<{ itemId: string; versionId: string; positionMs: number; durationMs: number; sequence: number; completed: boolean }>(`/api/v1/playback/progress/${itemId}`, { headers: { "X-Emby-Token": token } }); } catch (error) { if (error instanceof ApiError && error.status === 204) return null; throw error; } }
+  stopPlayback(token: string, sessionId: string) { return this.request<void>(`/api/v1/playback/sessions/${sessionId}`, { method: "POST", headers: { "X-Emby-Token": token } }); }
+  streamUrl(versionId: string) { return `${this.base}/api/v1/playback/stream/${versionId}`; }
 }
