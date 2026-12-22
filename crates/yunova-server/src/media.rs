@@ -187,6 +187,7 @@ struct ConnectionSummary {
     config: serde_json::Value,
     has_credential: bool,
     oauth_state: bool,
+    drive_sync_cursor: Option<String>,
     status: String,
     last_error_code: Option<String>,
     created_at: OffsetDateTime,
@@ -514,7 +515,7 @@ async fn create_connection(
         return Err(AuthError::BadRequest);
     }
     let connection: ConnectionSummary = sqlx::query_as(
-        "INSERT INTO media_source_connections(id,server_id,name,kind,endpoint,credential_ciphertext,config,oauth_state) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,name,kind,endpoint,config,(credential_ciphertext IS NOT NULL) AS has_credential,(oauth_state IS NOT NULL) AS oauth_state,status,last_error_code,created_at,updated_at",
+        "INSERT INTO media_source_connections(id,server_id,name,kind,endpoint,credential_ciphertext,config,oauth_state) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,name,kind,endpoint,config,(credential_ciphertext IS NOT NULL) AS has_credential,(oauth_state IS NOT NULL) AS oauth_state,drive_sync_cursor,status,last_error_code,created_at,updated_at",
     )
     .bind(Uuid::new_v4())
     .bind(context.server_id)
@@ -536,7 +537,7 @@ async fn list_connections(
 ) -> Result<Response, AuthError> {
     context.require_admin()?;
     let connections: Vec<ConnectionSummary> = sqlx::query_as(
-        "SELECT id,name,kind,endpoint,config,(credential_ciphertext IS NOT NULL) AS has_credential,(oauth_state IS NOT NULL) AS oauth_state,status,last_error_code,created_at,updated_at FROM media_source_connections WHERE server_id=$1 ORDER BY name,id",
+        "SELECT id,name,kind,endpoint,config,(credential_ciphertext IS NOT NULL) AS has_credential,(oauth_state IS NOT NULL) AS oauth_state,drive_sync_cursor,status,last_error_code,created_at,updated_at FROM media_source_connections WHERE server_id=$1 ORDER BY name,id",
     )
     .bind(context.server_id)
     .fetch_all(&state.pool)

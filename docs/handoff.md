@@ -33,8 +33,8 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 ### M3 开发起步（2026-12-22）
 
 - 已在 `media` 模块增加自研动态集合持久模型和 API：管理员创建/列出集合，按认证用户返回集合条目；定义 JSONB 支持年份、评分、未看完、标题排除、HDR、国家、语言和类型数组规则；集合 API 已支持分页、总数、更新和删除，尚未接入 Web 编辑界面。
-- 这是 M3 的研发起步，不是 M3 完成；Google Drive/WebDAV、动态分类完整规则、跨源聚合、自动刮削和权限矩阵仍待实现。STRM 已在扫描器内完成受限 HTTP/HTTPS reference URI 索引，并通过播放授权链路支持远端 Range 流式转发；Google Drive、OAuth/增量 token 和自动刮削仍待实现。
+- 这是 M3 的研发起步，不是 M3 完成；Google Drive/WebDAV、动态分类完整规则、跨源聚合、自动刮削和权限矩阵仍待实现。STRM 已在扫描器内完成受限 HTTP/HTTPS reference URI 索引，并通过播放授权链路支持远端 Range 流式转发；Google Drive 已增加 OAuth authorization URL、refresh token 刷新和 changes page token 游标接线，文件写入媒体索引及自动刮削仍待实现。
 
 ### M3 云端连接管理起步（2026-12-22）
 
-- 新增 `media_source_connections` forward-only schema 和 `/api/v1/media/connections` 管理 API，支持安全登记 `webdav`、`google_drive`、`strm` 三类连接配置、状态和受限 endpoint/config 字段；敏感 credential 不下发、不放入 URL，WebDAV 已增加连接挂载、持久 `media.scan` 远端目录递归、`media_versions` 写入/missing 维护，以及播放授权后的 Range 流式转发；PROPFIND 使用 quick-xml Reader、拒绝 DTD、限制 1 MiB 响应/1000 条目/64 层目录，并校验 href 不跨源。WebDAV credential 已改为 XChaCha20-Poly1305 密文存储，部署需提供 `YUNOVA_CLOUD_CREDENTIAL_KEY`；Google Drive OAuth/增量 token 和自动刮削仍待实现。
+- 新增 `media_source_connections` forward-only schema 和 `/api/v1/media/connections` 管理 API，支持安全登记 `webdav`、`google_drive`、`strm` 三类连接配置、状态和受限 endpoint/config 字段；敏感 credential 不下发、不放入 URL，WebDAV 已增加连接挂载、持久 `media.scan` 远端目录递归、`media_versions` 写入/missing 维护，以及播放授权后的 Range 流式转发；PROPFIND 使用 quick-xml Reader、拒绝 DTD、限制 1 MiB 响应/1000 条目/64 层目录，并校验 href 不跨源。WebDAV credential 已改为 XChaCha20-Poly1305 密文存储，部署需提供 `YUNOVA_CLOUD_CREDENTIAL_KEY`；Google Drive 文件写入媒体索引和自动刮削仍待实现。

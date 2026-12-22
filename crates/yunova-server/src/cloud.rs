@@ -62,6 +62,10 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/media/remote/{version_id}",
             get(proxy_indexed_version),
         )
+        .route(
+            "/api/v1/media/connections/{id}/drive/sync",
+            axum::routing::post(sync_drive),
+        )
 }
 
 async fn connection(
@@ -279,6 +283,123 @@ fn parse_hrefs(body: &[u8]) -> Result<Vec<RemoteEntry>, &'static str> {
 async fn update_status(pool: &sqlx::PgPool, id: Uuid, status: &str, error: Option<&str>) {
     let _ = sqlx::query("UPDATE media_source_connections SET status=$2,last_error_code=$3,updated_at=clock_timestamp() WHERE id=$1")
         .bind(id).bind(status).bind(error).execute(pool).await;
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct DriveTokenResponse {
+    access_token: String,
+    expires_in: Option<i64>,
+    refresh_token: Option<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct DriveStartPageToken {
+    start_page_token: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct DriveChangesResponse {
+    next_page_token: Option<String>,
+    new_start_page_token: Option<String>,
+    changes: Vec<serde_json::Value>,
+}
+
+async fn sync_drive(
+    State(state): State<AppState>,
+    context: AuthContext,
+    Path(id): Path<Uuid>,
+) -> Result<Response, AuthError> {
+    context.require_admin()?;
+    let row: Option<(String, serde_json::Value, Option<String>, Option<String>, Option<String>)> = sqlx::query_as("SELECT kind,config,credential_ciphertext,oauth_state,drive_page_token FROM media_source_connections WHERE id=$1 AND server_id=$2")
+        .bind(id).bind(context.server_id).fetch_optional(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
+    let Some((kind, config, credential_ciphertext, _oauth_state, drive_page_token)) = row else {
+        return Err(AuthError::Forbidden);
+    };
+    if kind != "google_drive" {
+        return Err(AuthError::BadRequest);
+    }
+    let refresh_token = decrypt_credential_value(credential_ciphertext.as_deref())?
+        .ok_or(AuthError::Unauthorized)?;
+    let client_id = config
+        .get("clientId")
+        .and_then(serde_json::Value::as_str)
+        .ok_or(AuthError::BadRequest)?;
+    let client_secret = config
+        .get("clientSecret")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(false)
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|_| AuthError::Unavailable)?;
+    let form = [
+        ("client_id", client_id),
+        ("client_secret", client_secret),
+        ("refresh_token", refresh_token.as_str()),
+        ("grant_type", "refresh_token"),
+    ];
+    let token_response = client
+        .post("https://oauth2.googleapis.com/token")
+        .form(&form)
+        .send()
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+    if !token_response.status().is_success() {
+        update_status(&state.pool, id, "error", Some("oauth_refresh_failed")).await;
+        return Err(AuthError::Unavailable);
+    }
+    let refreshed: DriveTokenResponse = token_response
+        .json()
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+    let page_token = if let Some(cursor) = drive_page_token {
+        cursor
+    } else {
+        let page_response = client
+            .get("https://www.googleapis.com/drive/v3/changes/startPageToken")
+            .bearer_auth(&refreshed.access_token)
+            .send()
+            .await
+            .map_err(|_| AuthError::Unavailable)?;
+        if !page_response.status().is_success() {
+            return Err(AuthError::Unavailable);
+        }
+        page_response
+            .json::<DriveStartPageToken>()
+            .await
+            .map_err(|_| AuthError::Unavailable)?
+            .start_page_token
+    };
+    let changes_response = client
+        .get("https://www.googleapis.com/drive/v3/changes")
+        .bearer_auth(&refreshed.access_token)
+        .query(&[
+            ("pageToken", page_token.as_str()),
+            ("pageSize", "1000"),
+            ("includeRemoved", "true"),
+            ("supportsAllDrives", "true"),
+            ("includeItemsFromAllDrives", "true"),
+        ])
+        .send()
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+    if !changes_response.status().is_success() {
+        return Err(AuthError::Unavailable);
+    }
+    let changes: DriveChangesResponse = changes_response
+        .json()
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+    let next = changes
+        .new_start_page_token
+        .clone()
+        .or(changes.next_page_token.clone())
+        .unwrap_or(page_token);
+    sqlx::query("UPDATE media_source_connections SET drive_page_token=$3,status='online',last_error_code=NULL,updated_at=clock_timestamp() WHERE id=$1 AND server_id=$2")
+        .bind(id).bind(context.server_id).bind(next).execute(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
+    let _ = (refreshed.expires_in, refreshed.refresh_token);
+    Ok((StatusCode::OK, Json(json!({"ConnectionId":id,"Status":"online","Changed":changes.changes.len(),"NextPageToken":true}))).into_response())
 }
 
 async fn probe_connection(
