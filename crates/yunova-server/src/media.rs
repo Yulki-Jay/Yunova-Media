@@ -13,6 +13,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, aead::Aead};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use time::OffsetDateTime;
@@ -173,6 +174,7 @@ struct ConnectionRequest {
     endpoint: Option<String>,
     config: serde_json::Value,
     credential: Option<String>,
+    oauth_state: Option<String>,
 }
 
 #[derive(Serialize, FromRow)]
@@ -184,6 +186,7 @@ struct ConnectionSummary {
     endpoint: Option<String>,
     config: serde_json::Value,
     has_credential: bool,
+    oauth_state: bool,
     status: String,
     last_error_code: Option<String>,
     created_at: OffsetDateTime,
@@ -223,6 +226,14 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/media/connections/{id}/mount",
             post(mount_connection),
+        )
+        .route(
+            "/api/v1/media/connections/{id}/oauth/start",
+            post(start_oauth),
+        )
+        .route(
+            "/api/v1/media/connections/{id}/oauth/revoke",
+            post(revoke_oauth),
         )
         .route(
             "/api/v1/media/sources/{source_id}/scan-status",
@@ -495,8 +506,15 @@ async fn create_connection(
     }
     validate_connection_credential(body.credential.as_deref())?;
     let encrypted_credential = encrypt_connection_credential(body.credential.as_deref())?;
+    if body
+        .oauth_state
+        .as_ref()
+        .is_some_and(|value| value.len() > 512 || value.chars().any(char::is_control))
+    {
+        return Err(AuthError::BadRequest);
+    }
     let connection: ConnectionSummary = sqlx::query_as(
-        "INSERT INTO media_source_connections(id,server_id,name,kind,endpoint,credential_ciphertext,config) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,name,kind,endpoint,config,(credential_ciphertext IS NOT NULL) AS has_credential,status,last_error_code,created_at,updated_at",
+        "INSERT INTO media_source_connections(id,server_id,name,kind,endpoint,credential_ciphertext,config,oauth_state) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,name,kind,endpoint,config,(credential_ciphertext IS NOT NULL) AS has_credential,(oauth_state IS NOT NULL) AS oauth_state,status,last_error_code,created_at,updated_at",
     )
     .bind(Uuid::new_v4())
     .bind(context.server_id)
@@ -505,6 +523,7 @@ async fn create_connection(
     .bind(body.endpoint)
     .bind(encrypted_credential)
     .bind(body.config)
+    .bind(body.oauth_state)
     .fetch_one(&state.pool)
     .await
     .map_err(|_| AuthError::Unavailable)?;
@@ -517,13 +536,87 @@ async fn list_connections(
 ) -> Result<Response, AuthError> {
     context.require_admin()?;
     let connections: Vec<ConnectionSummary> = sqlx::query_as(
-        "SELECT id,name,kind,endpoint,config,(credential_ciphertext IS NOT NULL) AS has_credential,status,last_error_code,created_at,updated_at FROM media_source_connections WHERE server_id=$1 ORDER BY name,id",
+        "SELECT id,name,kind,endpoint,config,(credential_ciphertext IS NOT NULL) AS has_credential,(oauth_state IS NOT NULL) AS oauth_state,status,last_error_code,created_at,updated_at FROM media_source_connections WHERE server_id=$1 ORDER BY name,id",
     )
     .bind(context.server_id)
     .fetch_all(&state.pool)
     .await
     .map_err(|_| AuthError::Unavailable)?;
     Ok(response(connections, StatusCode::OK))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct OAuthStartResponse {
+    connection_id: Uuid,
+    authorization_url: String,
+    state: String,
+    expires_at: OffsetDateTime,
+}
+
+async fn start_oauth(
+    State(state): State<AppState>,
+    context: AuthContext,
+    AxumPath(id): AxumPath<Uuid>,
+) -> Result<Response, AuthError> {
+    context.require_admin()?;
+    let connection: Option<(String, serde_json::Value)> = sqlx::query_as(
+        "SELECT kind,config FROM media_source_connections WHERE id=$1 AND server_id=$2",
+    )
+    .bind(id)
+    .bind(context.server_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    let Some((kind, config)) = connection else {
+        return Err(AuthError::Forbidden);
+    };
+    if kind != "google_drive" {
+        return Err(AuthError::BadRequest);
+    }
+    let client_id = config
+        .get("clientId")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| value.len() <= 512)
+        .ok_or(AuthError::BadRequest)?;
+    let redirect_uri = config
+        .get("redirectUri")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| value.starts_with("https://") || value.starts_with("http://127.0.0.1"))
+        .ok_or(AuthError::BadRequest)?;
+    let state_value = Uuid::new_v4().to_string();
+    let expires_at = OffsetDateTime::now_utc() + time::Duration::minutes(10);
+    sqlx::query("UPDATE media_source_connections SET oauth_state=$3,oauth_expires_at=$4,status='configured',updated_at=clock_timestamp() WHERE id=$1 AND server_id=$2")
+        .bind(id).bind(context.server_id).bind(&state_value).bind(expires_at).execute(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
+    let authorization_url = format!(
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.readonly&state={}&access_type=offline&prompt=consent",
+        utf8_percent_encode(client_id, NON_ALPHANUMERIC),
+        utf8_percent_encode(redirect_uri, NON_ALPHANUMERIC),
+        utf8_percent_encode(&state_value, NON_ALPHANUMERIC)
+    );
+    Ok(response(
+        OAuthStartResponse {
+            connection_id: id,
+            authorization_url,
+            state: state_value,
+            expires_at,
+        },
+        StatusCode::OK,
+    ))
+}
+
+async fn revoke_oauth(
+    State(state): State<AppState>,
+    context: AuthContext,
+    AxumPath(id): AxumPath<Uuid>,
+) -> Result<Response, AuthError> {
+    context.require_admin()?;
+    let result = sqlx::query("UPDATE media_source_connections SET credential_ciphertext=NULL,oauth_state=NULL,oauth_expires_at=NULL,status='configured',last_error_code=NULL,updated_at=clock_timestamp() WHERE id=$1 AND server_id=$2 AND kind='google_drive'")
+        .bind(id).bind(context.server_id).execute(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
+    if result.rows_affected() != 1 {
+        return Err(AuthError::Forbidden);
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn delete_connection(
