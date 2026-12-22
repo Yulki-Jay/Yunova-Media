@@ -1000,6 +1000,23 @@ async fn persist(
                 retryable: true,
                 code: "media_write_failed",
             })?;
+        for value in chunk {
+            tasks::enqueue_with_executor(
+                &mut *tx,
+                "media.metadata",
+                serde_json::json!({"item_id": value.0}),
+                Some(&format!("media-metadata:{}", value.0)),
+                tasks::EnqueueOptions {
+                    priority: 0,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map_err(|_| WorkerError {
+                retryable: true,
+                code: "metadata_enqueue_failed",
+            })?;
+        }
         tx.commit().await.map_err(|_| WorkerError {
             retryable: true,
             code: "media_write_failed",

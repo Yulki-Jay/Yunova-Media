@@ -254,14 +254,6 @@ fn response(value: impl Serialize, status: StatusCode) -> Response {
     (status, [(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
 }
 
-fn normalize_title(value: &str) -> String {
-    value
-        .chars()
-        .flat_map(char::to_lowercase)
-        .filter(|value| value.is_alphanumeric())
-        .collect()
-}
-
 fn canonical_root(input: &str) -> Result<PathBuf, MediaError> {
     if input.len() > MAX_ROOT_BYTES {
         return Err(MediaError::BadRequest);

@@ -53,3 +53,8 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 ### M3 跨源媒体模型增量（2026-12-22）
 
 - 增加 `normalized_title`、metadata provenance 和 `media_item_aliases` 迁移，为跨源同片合并和刮削锁定提供持久边界；本地扫描已写入 filename 规范化标题，实际自动合并策略仍保持保守。
+
+
+### M3 元数据 worker 增量（2026-12-22）
+
+- 新增 `media.metadata` durable worker：扫描新作品后排入任务，按 lease/attempt fencing 写入 `normalized_title`；`metadata_locked` 条目不被自动覆盖，为后续刮削和用户纠错提供锁定边界。
