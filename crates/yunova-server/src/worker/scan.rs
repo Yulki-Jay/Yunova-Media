@@ -477,8 +477,8 @@ async fn process_remote(
                 .and_then(|row| row.0)
                 .or_else(|| (*file_kind == "video").then(|| stable_item_id(source.id, path)));
             if *file_kind == "video" && existing.get(path).and_then(|row| row.0).is_none() {
-                sqlx::query("INSERT INTO media_items(id,server_id,title,media_type) VALUES($1,$2,$3,'video') ON CONFLICT(id) DO NOTHING")
-                    .bind(item_id).bind(source.server_id).bind(title).execute(&mut *tx).await.map_err(|_|WorkerError{retryable:true,code:"media_write_failed"})?;
+                sqlx::query("INSERT INTO media_items(id,server_id,title,media_type,normalized_title,metadata_source) VALUES($1,$2,$3,'video',$4,'filename') ON CONFLICT(id) DO UPDATE SET title=EXCLUDED.title,normalized_title=COALESCE(media_items.normalized_title,EXCLUDED.normalized_title),updated_at=clock_timestamp()")
+                    .bind(item_id).bind(source.server_id).bind(title).bind(title.chars().flat_map(char::to_lowercase).filter(|value|value.is_alphanumeric()).collect::<String>()).execute(&mut *tx).await.map_err(|_|WorkerError{retryable:true,code:"media_write_failed"})?;
             }
             let id = Uuid::new_v4();
             let reference_uri = if *file_kind == "video" {
@@ -968,15 +968,24 @@ async fn persist(
             });
         }
         let mut query = QueryBuilder::<Postgres>::new(
-            "INSERT INTO media_items(id,server_id,title,media_type) ",
+            "INSERT INTO media_items(id,server_id,title,media_type,normalized_title,metadata_source) ",
         );
         query.push_values(chunk, |mut row, value| {
             row.push_bind(value.0)
                 .push_bind(source.server_id)
                 .push_bind(&value.1)
-                .push_bind("video");
+                .push_bind("video")
+                .push_bind(
+                    value
+                        .1
+                        .chars()
+                        .flat_map(char::to_lowercase)
+                        .filter(|value| value.is_alphanumeric())
+                        .collect::<String>(),
+                )
+                .push_bind("filename");
         });
-        query.push(" ON CONFLICT(id) DO NOTHING");
+        query.push(" ON CONFLICT(id) DO UPDATE SET normalized_title=COALESCE(media_items.normalized_title,EXCLUDED.normalized_title),metadata_source=COALESCE(media_items.metadata_source,EXCLUDED.metadata_source),updated_at=clock_timestamp()");
         if !fence(&mut tx, task, worker).await? {
             return Err(WorkerError {
                 retryable: false,

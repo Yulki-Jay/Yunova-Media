@@ -81,6 +81,7 @@ struct ItemInfo {
     release_year: Option<i32>,
     community_rating: Option<f64>,
     hdr: bool,
+    normalized_title: Option<String>,
 }
 
 #[derive(Serialize, FromRow)]
@@ -101,6 +102,7 @@ struct VersionSummary {
     release_year: Option<i32>,
     community_rating: Option<f64>,
     hdr: bool,
+    normalized_title: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -250,6 +252,14 @@ pub fn routes() -> Router<AppState> {
 
 fn response(value: impl Serialize, status: StatusCode) -> Response {
     (status, [(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
+}
+
+fn normalize_title(value: &str) -> String {
+    value
+        .chars()
+        .flat_map(char::to_lowercase)
+        .filter(|value| value.is_alphanumeric())
+        .collect()
 }
 
 fn canonical_root(input: &str) -> Result<PathBuf, MediaError> {
@@ -1111,7 +1121,7 @@ async fn get_item(
     context: AuthContext,
     AxumPath(id): AxumPath<Uuid>,
 ) -> Result<Response, AuthError> {
-    let item: ItemInfo = sqlx::query_as("SELECT id,title,media_type,created_at,updated_at,release_year,community_rating,hdr FROM media_items WHERE id=$1 AND server_id=$2")
+    let item: ItemInfo = sqlx::query_as("SELECT id,title,media_type,created_at,updated_at,release_year,community_rating,hdr,normalized_title FROM media_items WHERE id=$1 AND server_id=$2")
         .bind(id).bind(context.server_id).fetch_optional(&state.pool).await.map_err(|_| AuthError::Unavailable)?.ok_or(AuthError::Forbidden)?;
     let versions: Vec<VersionSummary> = sqlx::query_as("SELECT v.id,v.item_id,v.source_id,v.relative_path,v.file_kind,v.size_bytes,v.mtime_ns,v.status,v.probe_status,(v.reference_uri IS NOT NULL) AS is_reference,v.created_at,v.updated_at FROM media_versions v JOIN media_sources s ON s.id=v.source_id WHERE v.item_id=$1 AND s.server_id=$2 ORDER BY v.status,v.id")
         .bind(id).bind(context.server_id).fetch_all(&state.pool).await.map_err(|_| AuthError::Unavailable)?;

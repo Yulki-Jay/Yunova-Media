@@ -48,3 +48,8 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 ### M5 观测基础增量（2026-12-22）
 
 - 服务端 AppState 增加低基数 Prometheus 文本端点 `/api/v1/metrics`，提供请求、失败和流量计数骨架；HTTP router 接入结构化 tracing span（method/path），未引入用户、片名等高基数标签。
+
+
+### M3 跨源媒体模型增量（2026-12-22）
+
+- 增加 `normalized_title`、metadata provenance 和 `media_item_aliases` 迁移，为跨源同片合并和刮削锁定提供持久边界；本地扫描已写入 filename 规范化标题，实际自动合并策略仍保持保守。
