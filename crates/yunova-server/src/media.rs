@@ -221,6 +221,13 @@ pub fn routes() -> Router<AppState> {
             post(refresh_item_metadata),
         )
         .route("/api/v1/media/items/{id}/merge", post(merge_items))
+        .route("/Items/{Id}", get(emby_get_item))
+        .route("/Items", get(emby_list_items))
+        .route("/Items/Counts", get(emby_item_counts))
+        .route(
+            "/Users/{UserId}/FavoriteItems/{Id}",
+            post(emby_mark_favorite).delete(emby_unmark_favorite),
+        )
         .route("/Items/{Id}/Images/{Type}/{Index}", get(emby_item_artwork))
         .route(
             "/api/v1/media/items/{id}/artwork/{kind}",
@@ -456,6 +463,165 @@ async fn scan_status(
     .await
     .map_err(|_| AuthError::Unavailable)?;
     Ok(response(rows, StatusCode::OK))
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase")]
+struct EmbyItemsQuery {
+    user_id: Option<Uuid>,
+    parent_id: Option<Uuid>,
+    search_term: Option<String>,
+    include_item_types: Option<String>,
+    start_index: Option<i64>,
+    limit: Option<i64>,
+    recursive: Option<bool>,
+    exclude_item_types: Option<String>,
+    ids: Option<String>,
+    is_favorite: Option<bool>,
+    is_played: Option<bool>,
+    years: Option<String>,
+}
+
+fn check_emby_user(context: &AuthContext, requested: Option<Uuid>) -> Result<(), AuthError> {
+    if requested.is_some_and(|user_id| user_id != context.user_id) {
+        return Err(AuthError::Forbidden);
+    }
+    Ok(())
+}
+
+async fn emby_list_items(
+    State(state): State<AppState>,
+    context: AuthContext,
+    Query(query): Query<EmbyItemsQuery>,
+) -> Result<Response, AuthError> {
+    check_emby_user(&context, query.user_id)?;
+    let start = query.start_index.unwrap_or(0).clamp(0, 10_000_000);
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    if query.parent_id.is_some() || query.recursive == Some(false) {
+        return Ok(response(
+            json!({"Items":[],"TotalRecordCount":0,"StartIndex":start}),
+            StatusCode::OK,
+        ));
+    }
+    let pattern = if let Some(term) = query.search_term.as_deref() {
+        if term.len() > 256 || term.chars().any(char::is_control) {
+            return Err(AuthError::BadRequest);
+        }
+        Some(format!("%{term}%"))
+    } else {
+        None
+    };
+    let include_types = query.include_item_types.as_deref().map(|value| {
+        value
+            .split(',')
+            .map(|value| value.trim().to_owned())
+            .collect::<Vec<_>>()
+    });
+    let exclude_types = query.exclude_item_types.as_deref().map(|value| {
+        value
+            .split(',')
+            .map(|value| value.trim().to_owned())
+            .collect::<Vec<_>>()
+    });
+    let ids = query.ids.as_deref().map(|value| {
+        value
+            .split(',')
+            .filter_map(|value| Uuid::parse_str(value.trim()).ok())
+            .collect::<Vec<_>>()
+    });
+    let favorite = query.is_favorite.unwrap_or(false);
+    let played = query.is_played;
+    let country_years = query.years.as_deref().map(|value| {
+        value
+            .split(',')
+            .filter_map(|value| value.trim().parse::<i32>().ok())
+            .collect::<Vec<_>>()
+    });
+    let total:i64=sqlx::query_scalar("SELECT count(DISTINCT i.id) FROM media_items i JOIN media_versions v ON v.item_id=i.id JOIN media_sources s ON s.id=v.source_id LEFT JOIN user_item_data u ON u.server_id=i.server_id AND u.user_id=$2 AND u.item_id=i.id LEFT JOIN user_favorites fav ON fav.server_id=i.server_id AND fav.user_id=$2 AND fav.item_id=i.id WHERE i.server_id=$1 AND s.status<>'error' AND v.status='available' AND v.file_kind='video' AND ($3::text IS NULL OR i.title ILIKE $3) AND ($4::text[] IS NULL OR i.media_type=ANY($4)) AND ($5::text[] IS NULL OR NOT i.media_type=ANY($5)) AND ($6::uuid[] IS NULL OR i.id=ANY($6)) AND ($7::boolean=FALSE OR fav.item_id IS NOT NULL) AND ($8::boolean IS NULL OR COALESCE(u.played,FALSE)=$8) AND ($9::int[] IS NULL OR i.release_year=ANY($9))")
+        .bind(context.server_id).bind(context.user_id).bind(&pattern).bind(&include_types).bind(&exclude_types).bind(&ids).bind(favorite).bind(played).bind(&country_years).fetch_one(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
+    let rows:Vec<(Uuid,String,String,Option<i32>,Option<f64>,Option<String>,Vec<String>,Vec<String>)>=sqlx::query_as("SELECT DISTINCT ON (i.id) i.id,i.title,i.media_type,i.release_year,i.community_rating,i.overview,i.genres,i.actor_names FROM media_items i JOIN media_versions v ON v.item_id=i.id JOIN media_sources s ON s.id=v.source_id LEFT JOIN user_item_data u ON u.server_id=i.server_id AND u.user_id=$2 AND u.item_id=i.id LEFT JOIN user_favorites fav ON fav.server_id=i.server_id AND fav.user_id=$2 AND fav.item_id=i.id WHERE i.server_id=$1 AND s.status<>'error' AND v.status='available' AND v.file_kind='video' AND ($3::text IS NULL OR i.title ILIKE $3) AND ($4::text[] IS NULL OR i.media_type=ANY($4)) AND ($5::text[] IS NULL OR NOT i.media_type=ANY($5)) AND ($6::uuid[] IS NULL OR i.id=ANY($6)) AND ($7::boolean=FALSE OR fav.item_id IS NOT NULL) AND ($8::boolean IS NULL OR COALESCE(u.played,FALSE)=$8) AND ($9::int[] IS NULL OR i.release_year=ANY($9)) ORDER BY i.id,v.id LIMIT $10 OFFSET $11")
+        .bind(context.server_id).bind(context.user_id).bind(&pattern).bind(&include_types).bind(&exclude_types).bind(&ids).bind(favorite).bind(played).bind(&country_years).bind(limit).bind(start).fetch_all(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
+    let items:Vec<serde_json::Value>=rows.into_iter().map(|(id,name,_media_type,year,rating,overview,genres,actors)|json!({"Id":id,"Name":name,"Type":"Movie","ProductionYear":year,"CommunityRating":rating,"Overview":overview,"Genres":genres,"UserData":{"IsFavorite":favorite,"Played":played.unwrap_or(false)},"People":actors.into_iter().map(|name|json!({"Name":name,"Type":"Actor"})).collect::<Vec<_>>()})).collect();
+    Ok(response(
+        json!({"Items":items,"TotalRecordCount":total,"StartIndex":start}),
+        StatusCode::OK,
+    ))
+}
+
+async fn emby_item_counts(
+    State(state): State<AppState>,
+    context: AuthContext,
+    Query(query): Query<EmbyItemsQuery>,
+) -> Result<Response, AuthError> {
+    check_emby_user(&context, query.user_id)?;
+    let row:(i64,i64)=sqlx::query_as("SELECT count(DISTINCT i.id),count(DISTINCT CASE WHEN COALESCE(u.played,FALSE) THEN i.id END) FROM media_items i JOIN media_versions v ON v.item_id=i.id JOIN media_sources s ON s.id=v.source_id LEFT JOIN user_item_data u ON u.server_id=i.server_id AND u.user_id=$2 AND u.item_id=i.id LEFT JOIN user_favorites fav ON fav.server_id=i.server_id AND fav.user_id=$2 AND fav.item_id=i.id WHERE i.server_id=$1 AND s.status<>'error' AND v.status='available' AND v.file_kind='video'").bind(context.server_id).bind(context.user_id).fetch_one(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
+    Ok(response(
+        json!({"MovieCount":row.0,"MovieUnplayedCount":row.0-row.1,"SeriesCount":0,"EpisodeCount":0,"AlbumCount":0,"SongCount":0,"BoxSetCount":0,"ArtistCount":0}),
+        StatusCode::OK,
+    ))
+}
+
+async fn emby_item_exists(
+    pool: &sqlx::PgPool,
+    server_id: Uuid,
+    item_id: Uuid,
+) -> Result<bool, AuthError> {
+    sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM media_items WHERE id=$1 AND server_id=$2)")
+        .bind(item_id)
+        .bind(server_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|_| AuthError::Unavailable)
+}
+
+async fn update_favorite(
+    State(state): State<AppState>,
+    context: AuthContext,
+    user: Uuid,
+    item: Uuid,
+    add: bool,
+) -> Result<Response, AuthError> {
+    context.require_user(user)?;
+    if !emby_item_exists(&state.pool, context.server_id, item).await? {
+        return Err(AuthError::Forbidden);
+    }
+    if add {
+        sqlx::query("INSERT INTO user_favorites(server_id,user_id,item_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING").bind(context.server_id).bind(context.user_id).bind(item).execute(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
+    } else {
+        sqlx::query("DELETE FROM user_favorites WHERE server_id=$1 AND user_id=$2 AND item_id=$3")
+            .bind(context.server_id)
+            .bind(context.user_id)
+            .bind(item)
+            .execute(&state.pool)
+            .await
+            .map_err(|_| AuthError::Unavailable)?;
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn emby_mark_favorite(
+    State(state): State<AppState>,
+    context: AuthContext,
+    AxumPath((user, item)): AxumPath<(Uuid, Uuid)>,
+) -> Result<Response, AuthError> {
+    update_favorite(State(state), context, user, item, true).await
+}
+async fn emby_unmark_favorite(
+    State(state): State<AppState>,
+    context: AuthContext,
+    AxumPath((user, item)): AxumPath<(Uuid, Uuid)>,
+) -> Result<Response, AuthError> {
+    update_favorite(State(state), context, user, item, false).await
+}
+
+async fn emby_get_item(
+    State(state): State<AppState>,
+    context: AuthContext,
+    AxumPath(id): AxumPath<Uuid>,
+    Query(query): Query<EmbyItemsQuery>,
+) -> Result<Response, AuthError> {
+    check_emby_user(&context, query.user_id)?;
+    get_item(State(state), context, AxumPath(id)).await
 }
 
 async fn list_items(

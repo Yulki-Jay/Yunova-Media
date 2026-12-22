@@ -24,6 +24,7 @@ pub fn routes() -> Router<AppState> {
         .route("/Users", get(users))
         .route("/Users/{id}", get(user))
         .route("/Sessions", get(sessions))
+        .route("/Devices", get(devices))
         .layer(DefaultBodyLimit::max(8192))
 }
 
@@ -138,6 +139,29 @@ async fn user(
     .map_err(|_| AuthError::Unavailable)?
     .ok_or(AuthError::Forbidden)?;
     Ok(json_response(auth::UserSummary::from(row)))
+}
+
+#[derive(sqlx::FromRow)]
+struct DeviceRow {
+    id: String,
+    client: String,
+    device_name: String,
+    version: String,
+    last_activity: time::OffsetDateTime,
+    user_id: Option<Uuid>,
+}
+
+async fn devices(
+    State(state): State<AppState>,
+    context: AuthContext,
+) -> Result<Response, AuthError> {
+    context.require_admin()?;
+    let rows:Vec<DeviceRow>=sqlx::query_as("SELECT d.device_id AS id,d.client,d.device_name,d.version,COALESCE(max(s.started_at),CURRENT_TIMESTAMP) AS last_activity,(SELECT s.user_id FROM sessions s WHERE s.device_id=d.id AND s.server_id=d.server_id ORDER BY s.started_at DESC LIMIT 1) AS user_id FROM devices d LEFT JOIN sessions s ON s.device_id=d.id AND s.server_id=d.server_id WHERE d.server_id=$1 GROUP BY d.id ORDER BY last_activity DESC,d.device_id LIMIT 500")
+        .bind(context.server_id).fetch_all(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
+    let items:Vec<serde_json::Value>=rows.into_iter().map(|row|serde_json::json!({"Id":row.id,"DeviceName":row.device_name,"AppName":row.client,"AppVersion":row.version,"LastActivityDate":row.last_activity,"UserId":row.user_id})).collect();
+    Ok(json_response(
+        serde_json::json!({"Items":items,"TotalRecordCount":items.len()}),
+    ))
 }
 
 async fn sessions(

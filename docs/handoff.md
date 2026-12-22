@@ -81,3 +81,8 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 - M5 新增 `scripts/yunova-image-build` 和 `docs/deployment/images.md`，提供 amd64/arm64 OCI 构建及显式发布确认；当前 Docker socket 权限不足，未执行构建/发布。
 
 - 元数据匹配现在优先使用 TMDB 原名和已存语言 hint；TMDB image path 通过登录态 Emby `/Items/{Id}/Images/{Type}/{Index}` 兼容路由和私有 Yunova artwork route 代理，仍未建设媒体缓存或完整 Emby image parameter 对照。
+
+
+### M2 Emby 媒体读取候选（2026-12-22）
+
+- 新增 `GET /Items`、`GET /Items/Counts`、`GET /Items/{Id}` 候选 adapter：基于 server/user 隔离的已索引 video items 输出 Emby PascalCase DTO、分页、基本 Movie/search/year/played/favorite filters 与 counts；父级/季集树、全部 filters 和真实 4.10.3.0 行为仍待接续实现/核验。
