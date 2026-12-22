@@ -15,6 +15,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use chacha20poly1305::{KeyInit, XChaCha20Poly1305, aead::Aead};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use sqlx::FromRow;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -187,7 +188,7 @@ struct ConnectionSummary {
     config: serde_json::Value,
     has_credential: bool,
     oauth_state: bool,
-    drive_sync_cursor: Option<String>,
+    has_drive_sync_cursor: bool,
     status: String,
     last_error_code: Option<String>,
     created_at: OffsetDateTime,
@@ -231,6 +232,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/media/connections/{id}/oauth/start",
             post(start_oauth),
+        )
+        .route(
+            "/api/v1/media/oauth/google/callback",
+            get(complete_google_oauth),
         )
         .route(
             "/api/v1/media/connections/{id}/oauth/revoke",
@@ -485,6 +490,24 @@ fn encrypt_connection_credential(value: Option<&str>) -> Result<Option<String>, 
     Ok(Some(BASE64.encode(output)))
 }
 
+fn scrub_connection_config(config: &mut serde_json::Value) -> Result<Option<String>, AuthError> {
+    let Some(object) = config.as_object_mut() else {
+        return Err(AuthError::BadRequest);
+    };
+    let secret_value = object.remove("clientSecret");
+    let secret = secret_value
+        .as_ref()
+        .and_then(|value| value.as_str().map(str::to_owned));
+    if object.keys().any(|key| {
+        let lower = key.to_ascii_lowercase();
+        lower.contains("token") || lower.contains("password") || lower.contains("secret")
+    }) || secret_value.is_some() && secret.is_none()
+    {
+        return Err(AuthError::BadRequest);
+    }
+    Ok(secret)
+}
+
 fn valid_connection_kind(kind: &str) -> bool {
     matches!(kind, "webdav" | "google_drive" | "strm")
 }
@@ -507,6 +530,9 @@ async fn create_connection(
     }
     validate_connection_credential(body.credential.as_deref())?;
     let encrypted_credential = encrypt_connection_credential(body.credential.as_deref())?;
+    let mut config = body.config;
+    let client_secret = scrub_connection_config(&mut config)?;
+    let encrypted_client_secret = encrypt_connection_credential(client_secret.as_deref())?;
     if body
         .oauth_state
         .as_ref()
@@ -515,7 +541,7 @@ async fn create_connection(
         return Err(AuthError::BadRequest);
     }
     let connection: ConnectionSummary = sqlx::query_as(
-        "INSERT INTO media_source_connections(id,server_id,name,kind,endpoint,credential_ciphertext,config,oauth_state) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id,name,kind,endpoint,config,(credential_ciphertext IS NOT NULL) AS has_credential,(oauth_state IS NOT NULL) AS oauth_state,drive_sync_cursor,status,last_error_code,created_at,updated_at",
+        "INSERT INTO media_source_connections(id,server_id,name,kind,endpoint,credential_ciphertext,config,oauth_state,client_secret_ciphertext) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id,name,kind,endpoint,config,(credential_ciphertext IS NOT NULL) AS has_credential,(oauth_state IS NOT NULL) AS oauth_state,(drive_sync_cursor IS NOT NULL) AS has_drive_sync_cursor,status,last_error_code,created_at,updated_at",
     )
     .bind(Uuid::new_v4())
     .bind(context.server_id)
@@ -523,8 +549,9 @@ async fn create_connection(
     .bind(body.kind)
     .bind(body.endpoint)
     .bind(encrypted_credential)
-    .bind(body.config)
+    .bind(config)
     .bind(body.oauth_state)
+    .bind(encrypted_client_secret)
     .fetch_one(&state.pool)
     .await
     .map_err(|_| AuthError::Unavailable)?;
@@ -537,7 +564,7 @@ async fn list_connections(
 ) -> Result<Response, AuthError> {
     context.require_admin()?;
     let connections: Vec<ConnectionSummary> = sqlx::query_as(
-        "SELECT id,name,kind,endpoint,config,(credential_ciphertext IS NOT NULL) AS has_credential,(oauth_state IS NOT NULL) AS oauth_state,drive_sync_cursor,status,last_error_code,created_at,updated_at FROM media_source_connections WHERE server_id=$1 ORDER BY name,id",
+        "SELECT id,name,kind,endpoint,config,(credential_ciphertext IS NOT NULL) AS has_credential,(oauth_state IS NOT NULL) AS oauth_state,(drive_sync_cursor IS NOT NULL) AS has_drive_sync_cursor,status,last_error_code,created_at,updated_at FROM media_source_connections WHERE server_id=$1 ORDER BY name,id",
     )
     .bind(context.server_id)
     .fetch_all(&state.pool)
@@ -553,6 +580,27 @@ struct OAuthStartResponse {
     authorization_url: String,
     state: String,
     expires_at: OffsetDateTime,
+}
+
+fn valid_oauth_redirect(value: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(value) else {
+        return false;
+    };
+    if url.username() != ""
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return false;
+    }
+    match url.scheme() {
+        "https" => true,
+        "http" => url.host_str().is_some_and(|host| {
+            host.parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+        }),
+        _ => false,
+    }
 }
 
 async fn start_oauth(
@@ -583,8 +631,14 @@ async fn start_oauth(
     let redirect_uri = config
         .get("redirectUri")
         .and_then(serde_json::Value::as_str)
-        .filter(|value| value.starts_with("https://") || value.starts_with("http://127.0.0.1"))
         .ok_or(AuthError::BadRequest)?;
+    if !valid_oauth_redirect(redirect_uri) {
+        return Err(AuthError::BadRequest);
+    }
+    let callback_uri = format!(
+        "{}/api/v1/media/oauth/google/callback",
+        redirect_uri.trim_end_matches('/')
+    );
     let state_value = Uuid::new_v4().to_string();
     let expires_at = OffsetDateTime::now_utc() + time::Duration::minutes(10);
     sqlx::query("UPDATE media_source_connections SET oauth_state=$3,oauth_expires_at=$4,status='configured',updated_at=clock_timestamp() WHERE id=$1 AND server_id=$2")
@@ -592,7 +646,7 @@ async fn start_oauth(
     let authorization_url = format!(
         "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.readonly&state={}&access_type=offline&prompt=consent",
         utf8_percent_encode(client_id, NON_ALPHANUMERIC),
-        utf8_percent_encode(redirect_uri, NON_ALPHANUMERIC),
+        utf8_percent_encode(&callback_uri, NON_ALPHANUMERIC),
         utf8_percent_encode(&state_value, NON_ALPHANUMERIC)
     );
     Ok(response(
@@ -606,13 +660,123 @@ async fn start_oauth(
     ))
 }
 
+#[derive(Deserialize)]
+struct GoogleOAuthCallbackQuery {
+    state: String,
+    code: Option<String>,
+    error: Option<String>,
+}
+
+async fn complete_google_oauth(
+    State(state): State<AppState>,
+    Query(query): Query<GoogleOAuthCallbackQuery>,
+) -> Result<Response, AuthError> {
+    if query.state.is_empty()
+        || query.state.len() > 512
+        || query.code.as_ref().is_some_and(|code| {
+            code.is_empty() || code.len() > 4096 || code.chars().any(char::is_control)
+        })
+        || query
+            .error
+            .as_ref()
+            .is_some_and(|error| error.len() > 128 || error.chars().any(char::is_control))
+        || query.state.chars().any(char::is_control)
+    {
+        return Err(AuthError::BadRequest);
+    }
+    let pending: Option<(Uuid, Uuid, serde_json::Value, Option<String>)> = sqlx::query_as(
+        "SELECT id,server_id,config,client_secret_ciphertext FROM media_source_connections WHERE kind='google_drive' AND oauth_state=$1 AND oauth_expires_at>clock_timestamp()",
+    )
+    .bind(&query.state)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    let Some((id, server_id, config, encrypted_client_secret)) = pending else {
+        return Err(AuthError::Forbidden);
+    };
+    if query.error.is_some() {
+        sqlx::query("UPDATE media_source_connections SET oauth_state=NULL,oauth_expires_at=NULL,status='error',last_error_code='oauth_denied',updated_at=clock_timestamp() WHERE id=$1 AND server_id=$2 AND oauth_state=$3")
+            .bind(id).bind(server_id).bind(&query.state).execute(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
+        return Ok((
+            StatusCode::OK,
+            Json(json!({"Message":"Google Drive authorization was not completed."})),
+        )
+            .into_response());
+    }
+    let code = query.code.as_deref().ok_or(AuthError::BadRequest)?;
+    let client_id = config
+        .get("clientId")
+        .and_then(serde_json::Value::as_str)
+        .ok_or(AuthError::Unavailable)?;
+    let client_secret = crate::cloud::decrypt_credential_value(encrypted_client_secret.as_deref())?
+        .unwrap_or_default();
+    let redirect_base = config
+        .get("redirectUri")
+        .and_then(serde_json::Value::as_str)
+        .ok_or(AuthError::Unavailable)?;
+    if !valid_oauth_redirect(redirect_base) {
+        return Err(AuthError::Unavailable);
+    }
+    let redirect_uri = format!(
+        "{}/api/v1/media/oauth/google/callback",
+        redirect_base.trim_end_matches('/')
+    );
+    let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(false)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|_| AuthError::Unavailable)?;
+    let token_response = client
+        .post("https://oauth2.googleapis.com/token")
+        .form(&[
+            ("client_id", client_id),
+            ("client_secret", client_secret.as_str()),
+            ("code", code),
+            ("grant_type", "authorization_code"),
+            ("redirect_uri", redirect_uri.as_str()),
+        ])
+        .send()
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+    if !token_response.status().is_success() {
+        return Err(AuthError::Unavailable);
+    }
+    let token: serde_json::Value = token_response
+        .json()
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+    let refresh_token = token
+        .get("refresh_token")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or(AuthError::Unavailable)?;
+    let encrypted = encrypt_connection_credential(Some(refresh_token))?;
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+    let updated = sqlx::query("UPDATE media_source_connections SET credential_ciphertext=$4,oauth_state=NULL,oauth_expires_at=NULL,drive_page_token=NULL,drive_sync_cursor=NULL,status='configured',last_error_code=NULL,updated_at=clock_timestamp() WHERE id=$1 AND server_id=$2 AND oauth_state=$3 AND oauth_expires_at>clock_timestamp()")
+        .bind(id).bind(server_id).bind(query.state).bind(encrypted).execute(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
+    if updated.rows_affected() != 1 {
+        return Err(AuthError::Forbidden);
+    }
+    tx.commit().await.map_err(|_| AuthError::Unavailable)?;
+    Ok((
+        StatusCode::OK,
+        Json(json!({"Message":"Google Drive authorization completed. You may close this window."})),
+    )
+        .into_response())
+}
+
 async fn revoke_oauth(
     State(state): State<AppState>,
     context: AuthContext,
     AxumPath(id): AxumPath<Uuid>,
 ) -> Result<Response, AuthError> {
     context.require_admin()?;
-    let result = sqlx::query("UPDATE media_source_connections SET credential_ciphertext=NULL,oauth_state=NULL,oauth_expires_at=NULL,status='configured',last_error_code=NULL,updated_at=clock_timestamp() WHERE id=$1 AND server_id=$2 AND kind='google_drive'")
+    let result = sqlx::query("UPDATE media_source_connections SET credential_ciphertext=NULL,client_secret_ciphertext=NULL,oauth_state=NULL,oauth_expires_at=NULL,status='configured',last_error_code=NULL,updated_at=clock_timestamp() WHERE id=$1 AND server_id=$2 AND kind='google_drive'")
         .bind(id).bind(context.server_id).execute(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
     if result.rows_affected() != 1 {
         return Err(AuthError::Forbidden);

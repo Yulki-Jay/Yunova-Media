@@ -310,9 +310,17 @@ async fn sync_drive(
     Path(id): Path<Uuid>,
 ) -> Result<Response, AuthError> {
     context.require_admin()?;
-    let row: Option<(String, serde_json::Value, Option<String>, Option<String>, Option<String>)> = sqlx::query_as("SELECT kind,config,credential_ciphertext,oauth_state,drive_page_token FROM media_source_connections WHERE id=$1 AND server_id=$2")
+    let row: Option<(String, serde_json::Value, Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as("SELECT kind,config,credential_ciphertext,oauth_state,drive_page_token,client_secret_ciphertext FROM media_source_connections WHERE id=$1 AND server_id=$2")
         .bind(id).bind(context.server_id).fetch_optional(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
-    let Some((kind, config, credential_ciphertext, _oauth_state, drive_page_token)) = row else {
+    let Some((
+        kind,
+        config,
+        credential_ciphertext,
+        _oauth_state,
+        drive_page_token,
+        encrypted_client_secret,
+    )) = row
+    else {
         return Err(AuthError::Forbidden);
     };
     if kind != "google_drive" {
@@ -324,10 +332,8 @@ async fn sync_drive(
         .get("clientId")
         .and_then(serde_json::Value::as_str)
         .ok_or(AuthError::BadRequest)?;
-    let client_secret = config
-        .get("clientSecret")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("");
+    let client_secret =
+        decrypt_credential_value(encrypted_client_secret.as_deref())?.unwrap_or_default();
     let client = reqwest::Client::builder()
         .danger_accept_invalid_certs(false)
         .timeout(Duration::from_secs(15))
@@ -335,7 +341,7 @@ async fn sync_drive(
         .map_err(|_| AuthError::Unavailable)?;
     let form = [
         ("client_id", client_id),
-        ("client_secret", client_secret),
+        ("client_secret", client_secret.as_str()),
         ("refresh_token", refresh_token.as_str()),
         ("grant_type", "refresh_token"),
     ];
@@ -353,6 +359,9 @@ async fn sync_drive(
         .json()
         .await
         .map_err(|_| AuthError::Unavailable)?;
+    if refreshed.access_token.is_empty() || refreshed.access_token.len() > 8192 {
+        return Err(AuthError::Unavailable);
+    }
     let page_token = if let Some(cursor) = drive_page_token {
         cursor
     } else {
@@ -391,15 +400,16 @@ async fn sync_drive(
         .json()
         .await
         .map_err(|_| AuthError::Unavailable)?;
-    let next = changes
-        .new_start_page_token
-        .clone()
-        .or(changes.next_page_token.clone())
-        .unwrap_or(page_token);
-    sqlx::query("UPDATE media_source_connections SET drive_page_token=$3,status='online',last_error_code=NULL,updated_at=clock_timestamp() WHERE id=$1 AND server_id=$2")
-        .bind(id).bind(context.server_id).bind(next).execute(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
+    let count = i64::try_from(changes.changes.len()).map_err(|_| AuthError::Unavailable)?;
+    let next_page = changes.next_page_token.clone();
+    let new_start = changes.new_start_page_token.clone();
+    let result = sqlx::query("UPDATE media_source_connections SET drive_page_token=$3,drive_sync_cursor=$4,status='online',last_error_code=NULL,updated_at=clock_timestamp() WHERE id=$1 AND server_id=$2")
+        .bind(id).bind(context.server_id).bind(next_page).bind(new_start.clone()).execute(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
+    if result.rows_affected() != 1 {
+        return Err(AuthError::Forbidden);
+    }
     let _ = (refreshed.expires_in, refreshed.refresh_token);
-    Ok((StatusCode::OK, Json(json!({"ConnectionId":id,"Status":"online","Changed":changes.changes.len(),"NextPageToken":true}))).into_response())
+    Ok((StatusCode::OK, Json(json!({"ConnectionId":id,"Status":"online","Changed":count,"HasNextPage":changes.next_page_token.is_some(),"HasStartPageToken":new_start.is_some()}))).into_response())
 }
 
 async fn probe_connection(
