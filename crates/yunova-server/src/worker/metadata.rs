@@ -53,12 +53,20 @@ async fn process(pool: &PgPool, task: &tasks::Task, worker: &str) -> Result<(), 
         .flat_map(char::to_lowercase)
         .filter(|value| value.is_alphanumeric())
         .collect();
+    let release_year = title
+        .split(|value: char| !value.is_ascii_digit())
+        .find_map(|part| {
+            (part.len() == 4)
+                .then(|| part.parse::<i32>().ok())
+                .flatten()
+        })
+        .filter(|year| (1800..=3000).contains(year));
     let mut tx = pool.begin().await.map_err(|_| "metadata_begin_failed")?;
     let fenced: Option<i32> = sqlx::query_scalar("SELECT 1 FROM task_queue WHERE id=$1 AND lease_owner=$2 AND attempts=$3 AND status='running' AND lease_until>clock_timestamp() FOR UPDATE").bind(task.id).bind(worker).bind(task.attempts).fetch_optional(&mut *tx).await.map_err(|_|"metadata_lease_lost")?;
     if fenced.is_none() {
         return Err("metadata_lease_lost");
     }
-    sqlx::query("UPDATE media_items SET normalized_title=CASE WHEN metadata_locked THEN normalized_title ELSE $2 END,metadata_source=CASE WHEN metadata_locked THEN metadata_source ELSE 'filename' END,updated_at=clock_timestamp() WHERE id=$1").bind(item_id).bind(normalized).execute(&mut *tx).await.map_err(|_|"metadata_write_failed")?;
+    sqlx::query("UPDATE media_items SET normalized_title=CASE WHEN metadata_locked THEN normalized_title ELSE $2 END,release_year=CASE WHEN metadata_locked THEN release_year ELSE COALESCE(release_year,$3) END,metadata_source=CASE WHEN metadata_locked THEN metadata_source ELSE 'filename' END,updated_at=clock_timestamp() WHERE id=$1").bind(item_id).bind(normalized).bind(release_year).execute(&mut *tx).await.map_err(|_|"metadata_write_failed")?;
     if !tasks::complete_attempt(&mut *tx, task.id, worker, task.attempts)
         .await
         .map_err(|_| "metadata_complete_failed")?
