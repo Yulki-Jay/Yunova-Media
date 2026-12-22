@@ -313,7 +313,6 @@ struct DriveChange {
 
 #[derive(Debug, serde::Deserialize)]
 struct DriveChangeFile {
-    id: String,
     name: Option<String>,
     mime_type: Option<String>,
     size: Option<String>,
