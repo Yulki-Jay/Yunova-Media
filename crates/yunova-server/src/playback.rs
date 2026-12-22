@@ -440,6 +440,20 @@ async fn stream_version(
         stream_from_user_auth(&state.pool, version_id, &headers, query.api_key.as_deref()).await?
     };
     if let Some(reference) = version.reference_uri.as_deref() {
+        if let Some(suffix) = reference.strip_prefix("yunova-drive://") {
+            let (connection_id, file_id) = suffix.split_once('/').ok_or(AuthError::Forbidden)?;
+            let connection_id = Uuid::parse_str(connection_id).map_err(|_| AuthError::Forbidden)?;
+            let server = auth::server(&state.pool).await?;
+            return crate::cloud::stream_drive_file(
+                &state.pool,
+                server.id,
+                connection_id,
+                file_id,
+                method,
+                &headers,
+            )
+            .await;
+        }
         let Some(suffix) = reference.strip_prefix("yunova-remote://") else {
             return stream_remote_reference(reference, method, &headers).await;
         };

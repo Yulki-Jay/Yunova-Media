@@ -436,6 +436,8 @@ async fn persist_drive_files(
                     .bind(connection_id).bind(&file.id).execute(&mut *tx).await.map_err(|_|AuthError::Unavailable)?;
                 continue;
             }
+            sqlx::query("UPDATE media_versions SET status='missing',updated_at=clock_timestamp() WHERE source_id=$1 AND relative_path LIKE $2 AND relative_path<>$3 AND status<>'missing'")
+                .bind(source_id).bind(format!("{}/%", file.id)).bind(&path).execute(&mut *tx).await.map_err(|_| AuthError::Unavailable)?;
             let item_id = if file.file_kind == "video" {
                 Some(drive_item_id(connection_id, &file.id))
             } else {
@@ -651,6 +653,146 @@ async fn sync_drive(
         .bind(id).bind(context.server_id).bind(&final_cursor).execute(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
     let _ = (refreshed.expires_in, refreshed.refresh_token);
     Ok((StatusCode::OK,Json(json!({"ConnectionId":id,"Status":"online","ChangeCount":changes.len(),"DriveFilesSeen":files_seen,"DriveFilesComplete":true,"CursorUpdated":true}))).into_response())
+}
+
+pub(crate) async fn stream_drive_file(
+    pool: &sqlx::PgPool,
+    server_id: Uuid,
+    connection_id: Uuid,
+    file_id: &str,
+    method: reqwest::Method,
+    headers: &axum::http::HeaderMap,
+) -> Result<Response, AuthError> {
+    if file_id.is_empty()
+        || file_id.len() > 512
+        || !file_id
+            .chars()
+            .all(|value| value.is_ascii_alphanumeric() || matches!(value, '-' | '_'))
+    {
+        return Err(AuthError::Forbidden);
+    }
+    let row: Option<(String, Option<String>, serde_json::Value)> = sqlx::query_as(
+        "SELECT kind,credential_ciphertext,config FROM media_source_connections WHERE id=$1 AND server_id=$2",
+    )
+    .bind(connection_id)
+    .bind(server_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    let Some((kind, encrypted_refresh, config)) = row else {
+        return Err(AuthError::Forbidden);
+    };
+    if kind != "google_drive" {
+        return Err(AuthError::Forbidden);
+    }
+    let refresh =
+        decrypt_credential_value(encrypted_refresh.as_deref())?.ok_or(AuthError::Unauthorized)?;
+    let client_id = config
+        .get("clientId")
+        .and_then(serde_json::Value::as_str)
+        .ok_or(AuthError::Unavailable)?;
+    let client_secret_ciphertext: Option<String> = sqlx::query_scalar("SELECT client_secret_ciphertext FROM media_source_connections WHERE id=$1 AND server_id=$2")
+        .bind(connection_id).bind(server_id).fetch_one(pool).await.map_err(|_| AuthError::Unavailable)?;
+    let client_secret =
+        decrypt_credential_value(client_secret_ciphertext.as_deref())?.unwrap_or_default();
+    let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(false)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|_| AuthError::Unavailable)?;
+    let token = client
+        .post("https://oauth2.googleapis.com/token")
+        .form(&[
+            ("client_id", client_id),
+            ("client_secret", client_secret.as_str()),
+            ("refresh_token", refresh.as_str()),
+            ("grant_type", "refresh_token"),
+        ])
+        .send()
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+    if !token.status().is_success() {
+        return Err(AuthError::Unavailable);
+    }
+    let token: DriveTokenResponse = token.json().await.map_err(|_| AuthError::Unavailable)?;
+    if token.access_token.is_empty() || token.access_token.len() > 8192 {
+        return Err(AuthError::Unavailable);
+    }
+    let file_url = reqwest::Url::parse(&format!(
+        "https://www.googleapis.com/drive/v3/files/{file_id}?alt=media"
+    ))
+    .map_err(|_| AuthError::Unavailable)?;
+    let mut request = if method == reqwest::Method::HEAD {
+        client.head(file_url)
+    } else {
+        client.get(file_url)
+    };
+    request = request.bearer_auth(token.access_token);
+    if let Some(range) = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+    {
+        request = request.header(reqwest::header::RANGE, range);
+    }
+    let upstream = request.send().await.map_err(|_| AuthError::Unavailable)?;
+    if !upstream.status().is_success() && upstream.status() != reqwest::StatusCode::PARTIAL_CONTENT
+    {
+        return Err(AuthError::Unavailable);
+    }
+    let status =
+        StatusCode::from_u16(upstream.status().as_u16()).map_err(|_| AuthError::Unavailable)?;
+    let content_type = upstream
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_owned();
+    let content_range = upstream
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let content_length = upstream
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let body = if method == reqwest::Method::HEAD {
+        Body::empty()
+    } else {
+        Body::from_stream(
+            upstream
+                .bytes_stream()
+                .map(|result| result.map_err(|_| std::io::Error::other("Drive stream failed"))),
+        )
+    };
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&content_type)
+            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+    );
+    response
+        .headers_mut()
+        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Some(value) = content_range
+        .as_deref()
+        .and_then(|value| HeaderValue::from_str(value).ok())
+    {
+        response.headers_mut().insert(header::CONTENT_RANGE, value);
+    }
+    if let Some(value) = content_length
+        .as_deref()
+        .and_then(|value| HeaderValue::from_str(value).ok())
+    {
+        response.headers_mut().insert(header::CONTENT_LENGTH, value);
+    }
+    Ok(response)
 }
 
 async fn probe_connection(

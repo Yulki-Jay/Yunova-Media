@@ -33,7 +33,7 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 ### M3 开发起步（2026-12-22）
 
 - 已在 `media` 模块增加自研动态集合持久模型和 API：管理员创建/列出集合，按认证用户返回集合条目；定义 JSONB 支持年份、评分、未看完、标题排除、HDR、国家、语言和类型数组规则；集合 API 已支持分页、总数、更新和删除，尚未接入 Web 编辑界面。
-- 这是 M3 的研发起步，不是 M3 完成；Google Drive/WebDAV、动态分类完整规则、跨源聚合、自动刮削和权限矩阵仍待实现。STRM 已在扫描器内完成受限 HTTP/HTTPS reference URI 索引，并通过播放授权链路支持远端 Range 流式转发；Google Drive 已增加 OAuth authorization URL、state 校验 callback、client secret/refresh token 加密、refresh token 刷新和 changes page token 分页接线；Drive 初次全量 files.list 和 changes 事件已开始写入媒体源/条目/版本，删除事件保存 tombstone；周期任务、完整远端版本选择和自动刮削仍待实现。
+- 这是 M3 的研发起步，不是 M3 完成；Google Drive/WebDAV、动态分类完整规则、跨源聚合、自动刮削和权限矩阵仍待实现。STRM 已在扫描器内完成受限 HTTP/HTTPS reference URI 索引，并通过播放授权链路支持远端 Range 流式转发；Google Drive 已增加 OAuth authorization URL、state 校验 callback、client secret/refresh token 加密、refresh token 刷新和 changes page token 分页接线；Drive 初次全量 files.list 和 changes 事件已开始写入媒体源/条目/版本，删除事件保存 tombstone；Drive 版本已接入授权流式播放和 Range；周期任务、完整远端版本选择和自动刮削仍待实现。
 
 ### M3 云端连接管理起步（2026-12-22）
 
