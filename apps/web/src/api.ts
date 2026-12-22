@@ -28,7 +28,16 @@ export class YunovaApi {
     if (!response.ok && response.status !== 204) throw new ApiError(response.status, response.status === 401 ? "登录已过期" : `请求失败 (${response.status})`);
     return response.status === 204 ? (undefined as T) : (await response.json() as T);
   }
-  login(username: string, password: string) { return this.request<{ AccessToken: string; User: { Id: string; Name: string } }>("/Users/AuthenticateByName", { method: "POST", body: JSON.stringify({ Username: username, Pw: password }) }); }
+  login(username: string, password: string) {
+    const deviceId = localStorage.getItem("yunova.device-id") ?? crypto.randomUUID();
+    localStorage.setItem("yunova.device-id", deviceId);
+    const metadata = `Client=Yunova Web, Device=Browser, DeviceId=${deviceId}, Version=0.1.0`;
+    return this.request<{ AccessToken: string; User: { Id: string; Name: string } }>("/Users/AuthenticateByName", {
+      method: "POST",
+      headers: { "X-Emby-Authorization": `MediaBrowser ${metadata}` },
+      body: JSON.stringify({ Username: username, Pw: password }),
+    });
+  }
   sources(token: string) { return this.request<Source[]>("/api/v1/media/sources", { headers: { "X-Emby-Token": token } }); }
   addSource(token: string, rootPath: string) { return this.request<Source>("/api/v1/media/sources", { method: "POST", headers: { "X-Emby-Token": token }, body: JSON.stringify({ RootPath: rootPath }) }); }
   startScan(token: string, sourceId: string) { return this.request<{ ScanId: string; TaskId: string; Status: string }>(`/api/v1/media/sources/${sourceId}/scan`, { method: "POST", headers: { "X-Emby-Token": token } }); }

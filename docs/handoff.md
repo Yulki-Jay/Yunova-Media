@@ -6,7 +6,7 @@
 - 阶段：M0；YM-001 已通过，YM-003 静态清单工具已通过，YM-009 本地门禁修复已通过，YM-002 仍因容器 daemon 未验证而保持开发中；YM-004 迁移与持久任务队列已通过本地/真实 PostgreSQL 测试；YM-005 本地身份基础已实现，目标 Emby 互通待验证。初始仓库仅含 `CLAUDE.md` 与 `docs/yunova-media.md`，现已增加可运行 Rust 服务、Emby 清单工具和工程检查。
 - 当前 YM：YM-008 已集成 session-order progress、短期 stream grant、持久 media probe、PlaybackInfo 与 Emby check-in/PlayedItems 候选；YM-006/012 已集成本地 scan 和 Probe workers；YM-011 已接入 Web 登录、分页片库/详情/版本选择、扫描状态、受控 video route 与进度/续播 API。M1 真正浏览器起播/seek/字幕和 Emby 4.10.3.0 差分仍未验证。
 - Emby：目标 4.10.3.0；公开静态规格 4.1.1.0 仅作 YM-003 清单种子，仍无真实目标实例，不把静态文档视作目标服务器实测。
-- 环境：Rust 1.100.1 与独立 PostgreSQL 18.7 已验证；Docker CLI/Compose 存在但 daemon socket 权限拒绝，容器启动和卷恢复待验证；PATH 没有 FFprobe、pnpm/Corepack 或 Chromium；Probe parser/unavailable path 已测，但真实 FFprobe scan 和浏览器端实际解码/起播仍待具备工具与样片。
+- 环境：Rust 1.100.1 与独立 PostgreSQL 18.7 已验证；Docker CLI/Compose 存在但 daemon socket 权限拒绝，容器启动和卷恢复待验证；pnpm/Corepack 不可用；Chromium/Playwright runtime 已存在；真实浏览器 smoke 已具备可选脚本，但必须提供 disposable loopback DB、授权媒体样片和 FFprobe 配置。一次本地 smoke 因临时数据库进程在重跑时不可用而未形成通过证据，真实浏览器起播/seek/续播仍待验证。
 
 ## Git
 
@@ -25,7 +25,7 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 
 ### YM-011 Web 增量（2026-12-21）
 
-- Catalog 已使用 `StartIndex/Limit` 分页、中文搜索、总数/页码和可恢复错误；搜索、上一页/下一页 query key 包含当前 token。退出会清 Query cache 并卸载旧 Dashboard。
+- Catalog 已使用 `StartIndex/Limit` 分页、中文搜索、总数/页码和可恢复错误；作品详情展示服务端版本并禁用 missing 版本、可选择 available 视频版本；搜索、上一页/下一页 query key 包含当前 token。退出会清 Query cache 并卸载旧 Dashboard。
 - 作品卡片打开 `/api/v1/media/items/{id}` 详情，按实际 `media_versions` 提供 source-relative video 版本、大小、probe status 和 missing 状态；只有 available 视频可启播。subtitle 文件独立索引，尚未自动关联 item，因此当前详情不擅自显示字幕版本/声称可切字幕。
 - 播放进度请求串行化以保持 sequence 有序；显式关闭发送 terminal `stopped` check-in 并等待结果，失败时 stop endpoint 兜底；会话创建 race 在卸载后会停止迟到会话。浏览器起播、真实 seek 和字幕仍未验证。
-- 验证：`npm --workspace apps/web test` 5/5、严格 TypeScript/Vite build 通过；`project_docs.py --check --base origin/main` 通过。
+- 验证：`npm --workspace apps/web test` 6/6、严格 TypeScript/Vite build 通过；`project_docs.py --check --base origin/main` 通过。
