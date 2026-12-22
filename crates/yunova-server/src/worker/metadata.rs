@@ -61,6 +61,8 @@ struct TmdbMovie {
     #[serde(default)]
     genre_ids: Vec<i64>,
     overview: Option<String>,
+    poster_path: Option<String>,
+    backdrop_path: Option<String>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -122,6 +124,14 @@ async fn process(pool: &PgPool, task: &tasks::Task, worker: &str) -> Result<(), 
     }
     tx.commit().await.map_err(|_| "metadata_commit_failed")?;
     Ok(())
+}
+
+fn valid_image_path(value: &str) -> bool {
+    value.starts_with('/')
+        && value.len() <= 512
+        && !value.chars().any(char::is_control)
+        && !value.contains("..")
+        && !value.contains('\\')
 }
 
 fn normalize(value: &str) -> String {
@@ -251,6 +261,16 @@ async fn persist_tmdb(
         .map(|cast| cast.name.clone())
         .filter(|name| !name.is_empty() && name.len() <= 128 && !name.chars().any(char::is_control))
         .collect();
+    let poster_path = movie
+        .poster_path
+        .as_deref()
+        .filter(|value| valid_image_path(value))
+        .map(str::to_owned);
+    let backdrop_path = movie
+        .backdrop_path
+        .as_deref()
+        .filter(|value| valid_image_path(value))
+        .map(str::to_owned);
     let release_year = movie
         .release_date
         .as_deref()
@@ -274,8 +294,19 @@ async fn persist_tmdb(
             .and_then(Value::as_bool)
             .unwrap_or(false)
     {
-        sqlx::query("UPDATE media_items SET release_year=COALESCE($2,release_year),community_rating=COALESCE($3,community_rating),genres=CASE WHEN cardinality($4::text[])>0 THEN $4 ELSE genres END,actor_names=CASE WHEN cardinality($5::text[])>0 THEN $5 ELSE actor_names END,metadata_source='tmdb',updated_at=clock_timestamp() WHERE id=$1 AND (NOT metadata_locked OR $6)")
-            .bind(candidate.id).bind(release_year).bind(movie.vote_average).bind(&genres).bind(&actors).execute(&mut *tx).await.map_err(|_|"metadata_write_failed")?;
+        sqlx::query("UPDATE media_items SET original_title=COALESCE($2,original_title),overview=COALESCE($3,overview),poster_path=COALESCE($4,poster_path),backdrop_path=COALESCE($5,backdrop_path),tmdb_id=$6,release_year=COALESCE($7,release_year),community_rating=COALESCE($8,community_rating),genres=CASE WHEN cardinality($9::text[])>0 THEN $9 ELSE genres END,actor_names=CASE WHEN cardinality($10::text[])>0 THEN $10 ELSE actor_names END,metadata_source='tmdb',updated_at=clock_timestamp() WHERE id=$1 AND (NOT metadata_locked OR $11)")
+            .bind(candidate.id)
+            .bind((!movie.original_title.is_empty()).then_some(movie.original_title.as_str()))
+            .bind(movie.overview.as_deref())
+            .bind(poster_path.as_deref())
+            .bind(backdrop_path.as_deref())
+            .bind(movie.id)
+            .bind(release_year)
+            .bind(movie.vote_average)
+            .bind(&genres)
+            .bind(&actors)
+            .bind(task.payload.get("force_provider").and_then(Value::as_bool).unwrap_or(false))
+            .execute(&mut *tx).await.map_err(|_|"metadata_write_failed")?;
         let alias = movie.original_title.trim();
         if !alias.is_empty() && alias.len() <= 1024 && !alias.chars().any(char::is_control) {
             let normalized_alias = normalize(alias);
@@ -285,7 +316,6 @@ async fn persist_tmdb(
         }
     }
     tx.commit().await.map_err(|_| "metadata_commit_failed")?;
-    let _ = &movie.overview;
     Ok(())
 }
 

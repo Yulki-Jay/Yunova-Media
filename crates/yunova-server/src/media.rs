@@ -85,6 +85,11 @@ struct ItemInfo {
     metadata_locked: bool,
     genres: Vec<String>,
     actor_names: Vec<String>,
+    tmdb_id: Option<i64>,
+    original_title: Option<String>,
+    overview: Option<String>,
+    poster_path: Option<String>,
+    backdrop_path: Option<String>,
 }
 
 #[derive(Serialize, FromRow)]
@@ -1171,6 +1176,19 @@ struct ItemMetadataUpdate {
     actor_names: Option<Vec<String>>,
     hdr: Option<bool>,
     locked: Option<bool>,
+    tmdb_id: Option<i64>,
+    original_title: Option<String>,
+    overview: Option<String>,
+    poster_path: Option<String>,
+    backdrop_path: Option<String>,
+}
+
+fn valid_provider_image_path(value: &str) -> bool {
+    value.starts_with('/')
+        && value.len() <= 512
+        && !value.contains("..")
+        && !value.contains('\\')
+        && !value.chars().any(char::is_control)
 }
 
 fn valid_metadata_list(values: &Option<Vec<String>>) -> bool {
@@ -1199,14 +1217,47 @@ async fn update_item_metadata(
         || body
             .community_rating
             .is_some_and(|value| !value.is_finite() || !(0.0..=10.0).contains(&value))
+        || body.tmdb_id.is_some_and(|value| value <= 0)
+        || body.original_title.as_ref().is_some_and(|value| {
+            value.is_empty() || value.len() > 1024 || value.chars().any(char::is_control)
+        })
+        || body
+            .overview
+            .as_ref()
+            .is_some_and(|value| value.len() > 8192 || value.chars().any(char::is_control))
+        || body
+            .poster_path
+            .as_ref()
+            .is_some_and(|value| !valid_provider_image_path(value))
+        || body
+            .backdrop_path
+            .as_ref()
+            .is_some_and(|value| !valid_provider_image_path(value))
         || !valid_metadata_list(&body.country_codes)
         || !valid_metadata_list(&body.languages)
         || !valid_metadata_list(&body.genres)
         || !valid_metadata_list(&body.actor_names)
+        || body.tmdb_id.is_some_and(|value| value <= 0)
+        || body
+            .original_title
+            .as_ref()
+            .is_some_and(|value| value.len() > 1024 || value.chars().any(char::is_control))
+        || body
+            .overview
+            .as_ref()
+            .is_some_and(|value| value.len() > 8192 || value.chars().any(char::is_control))
+        || body
+            .poster_path
+            .as_ref()
+            .is_some_and(|value| value.len() > 512 || !value.starts_with('/'))
+        || body
+            .backdrop_path
+            .as_ref()
+            .is_some_and(|value| value.len() > 512 || !value.starts_with('/'))
     {
         return Err(AuthError::BadRequest);
     }
-    let result = sqlx::query("UPDATE media_items SET title=COALESCE($3,title),normalized_title=COALESCE($4,normalized_title),release_year=COALESCE($5,release_year),community_rating=COALESCE($6,community_rating),country_codes=COALESCE($7,country_codes),languages=COALESCE($8,languages),genres=COALESCE($9,genres),actor_names=COALESCE($10,actor_names),hdr=COALESCE($11,hdr),metadata_locked=COALESCE($12,metadata_locked),metadata_source='user',updated_at=clock_timestamp() WHERE id=$1 AND server_id=$2")
+    let result = sqlx::query("UPDATE media_items SET title=COALESCE($3,title),normalized_title=COALESCE($4,normalized_title),release_year=COALESCE($5,release_year),community_rating=COALESCE($6,community_rating),country_codes=COALESCE($7,country_codes),languages=COALESCE($8,languages),genres=COALESCE($9,genres),actor_names=COALESCE($10,actor_names),hdr=COALESCE($11,hdr),metadata_locked=COALESCE($12,metadata_locked),tmdb_id=COALESCE($13,tmdb_id),original_title=COALESCE($14,original_title),overview=COALESCE($15,overview),poster_path=COALESCE($16,poster_path),backdrop_path=COALESCE($17,backdrop_path),metadata_source='user',updated_at=clock_timestamp() WHERE id=$1 AND server_id=$2")
         .bind(id).bind(context.server_id).bind(body.title.as_deref().map(str::trim))
         .bind(body.title.as_deref().map(|value|value.chars().flat_map(char::to_lowercase).filter(|value|value.is_alphanumeric()).collect::<String>()))
         .bind(body.release_year).bind(body.community_rating).bind(body.country_codes).bind(body.languages).bind(body.genres).bind(body.actor_names).bind(body.hdr).bind(body.locked)
@@ -1222,7 +1273,7 @@ async fn get_item(
     context: AuthContext,
     AxumPath(id): AxumPath<Uuid>,
 ) -> Result<Response, AuthError> {
-    let item: ItemInfo = sqlx::query_as("SELECT id,title,media_type,created_at,updated_at,release_year,community_rating,hdr,normalized_title,metadata_locked,genres,actor_names FROM media_items WHERE id=$1 AND server_id=$2")
+    let item: ItemInfo = sqlx::query_as("SELECT id,title,media_type,created_at,updated_at,release_year,community_rating,hdr,normalized_title,metadata_locked,genres,actor_names,tmdb_id,original_title,overview,poster_path,backdrop_path FROM media_items WHERE id=$1 AND server_id=$2")
         .bind(id).bind(context.server_id).fetch_optional(&state.pool).await.map_err(|_| AuthError::Unavailable)?.ok_or(AuthError::Forbidden)?;
     let versions: Vec<VersionSummary> = sqlx::query_as("SELECT v.id,v.item_id,v.source_id,v.relative_path,v.file_kind,v.size_bytes,v.mtime_ns,v.status,v.probe_status,(v.reference_uri IS NOT NULL) AS is_reference,v.created_at,v.updated_at FROM media_versions v JOIN media_sources s ON s.id=v.source_id WHERE v.item_id=$1 AND s.server_id=$2 ORDER BY v.status,v.id")
         .bind(id).bind(context.server_id).fetch_all(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
