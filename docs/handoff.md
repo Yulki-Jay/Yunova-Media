@@ -79,3 +79,5 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 - TMDB artwork 详情 URL 现在指向 server-authenticated `/api/v1/media/items/{id}/artwork/{kind}` 代理，由服务端固定 image host 和尺寸、限制响应大小与 MIME，再做 browser lazy-load；provider path 不直接暴露为第三方可追踪链接。
 
 - M5 新增 `scripts/yunova-image-build` 和 `docs/deployment/images.md`，提供 amd64/arm64 OCI 构建及显式发布确认；当前 Docker socket 权限不足，未执行构建/发布。
+
+- 元数据匹配现在优先使用 TMDB 原名和已存语言 hint；TMDB image path 通过登录态 Emby `/Items/{Id}/Images/{Type}/{Index}` 兼容路由和私有 Yunova artwork route 代理，仍未建设媒体缓存或完整 Emby image parameter 对照。

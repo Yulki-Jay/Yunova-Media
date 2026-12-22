@@ -41,6 +41,8 @@ struct MetadataCandidate {
     server_id: Uuid,
     title: String,
     release_year: Option<i32>,
+    original_title: Option<String>,
+    preferred_language: Option<String>,
     metadata_locked: bool,
 }
 
@@ -104,7 +106,7 @@ async fn process(pool: &PgPool, task: &tasks::Task, worker: &str) -> Result<(), 
         .and_then(|value| Uuid::parse_str(value).ok())
         .ok_or("metadata_invalid_payload")?;
     let candidate: MetadataCandidate = sqlx::query_as(
-        "SELECT id,server_id,title,release_year,metadata_locked FROM media_items WHERE id=$1",
+        "SELECT id,server_id,title,release_year,original_title,languages[1] AS preferred_language,metadata_locked FROM media_items WHERE id=$1",
     )
     .bind(item_id)
     .fetch_optional(pool)
@@ -122,7 +124,15 @@ async fn process(pool: &PgPool, task: &tasks::Task, worker: &str) -> Result<(), 
     tx.commit().await.map_err(|_| "metadata_commit_failed")?;
     if !candidate.metadata_locked || force_provider {
         if let Some(token) = tmdb_token() {
-            if let Some(movie) = fetch_tmdb_match(&candidate.title, year, &token).await? {
+            if let Some(movie) = fetch_tmdb_match(
+                &candidate.title,
+                candidate.original_title.as_deref(),
+                candidate.preferred_language.as_deref(),
+                year,
+                &token,
+            )
+            .await?
+            {
                 persist_tmdb(pool, task, worker, &candidate, &movie, &token).await?;
             }
         }
@@ -176,6 +186,8 @@ fn tmdb_token() -> Option<String> {
 
 async fn fetch_tmdb_match(
     title: &str,
+    alternate_title: Option<&str>,
+    language: Option<&str>,
     year: Option<i32>,
     token: &str,
 ) -> Result<Option<TmdbMovie>, &'static str> {
@@ -184,12 +196,23 @@ async fn fetch_tmdb_match(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "metadata_provider_unavailable")?;
+    let query_title = alternate_title
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(title);
+    let language = language
+        .filter(|value| {
+            value.len() <= 16
+                && value
+                    .chars()
+                    .all(|value| value.is_ascii_alphanumeric() || value == '-')
+        })
+        .unwrap_or("en-US");
     let mut request = client
         .get("https://api.themoviedb.org/3/search/movie")
         .bearer_auth(token)
         .query(&[
-            ("query", title),
-            ("language", "en-US"),
+            ("query", query_title),
+            ("language", language),
             ("include_adult", "false"),
         ]);
     if let Some(year) = year {
