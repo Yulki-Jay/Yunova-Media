@@ -58,3 +58,8 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 ### M3 元数据 worker 增量（2026-12-22）
 
 - 新增 `media.metadata` durable worker：扫描新作品后排入任务，按 lease/attempt fencing 写入 `normalized_title`；`metadata_locked` 条目不被自动覆盖，为后续刮削和用户纠错提供锁定边界。
+
+
+### M3 元数据纠错 UI 增量（2026-12-22）
+
+- Web 作品详情新增管理员元数据纠错入口，可修改标题、年份、评分、类型、演员并锁定；后端 PUT 校验边界并写 `metadata_source=user`，锁定字段阻止 metadata worker 自动覆盖。

@@ -56,6 +56,9 @@ export class YunovaApi {
   item(token: string, itemId: string) {
     return this.request<ItemDetail>(`/api/v1/media/items/${encodeURIComponent(itemId)}`, { headers: { "X-Emby-Token": token } });
   }
+  updateItemMetadata(token: string, itemId: string, metadata: Record<string, unknown>) {
+    return this.request<ItemDetail>(`/api/v1/media/items/${encodeURIComponent(itemId)}`, { method: "PUT", headers: { "X-Emby-Token": token }, body: JSON.stringify(metadata) });
+  }
   items(token: string, search = "", startIndex = 0, limit = 50) {
     const params = new URLSearchParams({
       Limit: String(Math.max(1, Math.min(100, Math.floor(limit)))),

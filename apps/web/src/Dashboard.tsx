@@ -25,6 +25,14 @@ export function Dashboard({ token, logout }: Props) {
   const [collectionCountries, setCollectionCountries] = useState("");
   const [editingCollectionId, setEditingCollectionId] = useState<string | null>(null);
   const [collectionError, setCollectionError] = useState("");
+  const [metadataTitle, setMetadataTitle] = useState("");
+  const [metadataYear, setMetadataYear] = useState("");
+  const [metadataRating, setMetadataRating] = useState("");
+  const [metadataGenres, setMetadataGenres] = useState("");
+  const [metadataActors, setMetadataActors] = useState("");
+  const [metadataLocked, setMetadataLocked] = useState(false);
+  const [metadataSaving, setMetadataSaving] = useState(false);
+  const [metadataError, setMetadataError] = useState("");
   const collections = useQuery({ queryKey: ["collections", token], queryFn: () => api.collections(token) });
   const sources = useQuery({ queryKey: ["sources", token], queryFn: () => api.sources(token) });
   const queryClient = useQueryClient();
@@ -55,6 +63,15 @@ export function Dashboard({ token, logout }: Props) {
     enabled: selectedItemId !== null,
   });
   const selectedItem = detail.data?.Item;
+  useEffect(() => {
+    if (!detail.data) return;
+    setMetadataTitle(detail.data.Item.Title);
+    setMetadataYear(typeof detail.data.Item.ReleaseYear === "number" ? String(detail.data.Item.ReleaseYear) : "");
+    setMetadataRating(typeof detail.data.Item.CommunityRating === "number" ? String(detail.data.Item.CommunityRating) : "");
+    setMetadataGenres(Array.isArray(detail.data.Item.Genres) ? detail.data.Item.Genres.join(", ") : "");
+    setMetadataActors(Array.isArray(detail.data.Item.ActorNames) ? detail.data.Item.ActorNames.join(", ") : "");
+    setMetadataLocked(detail.data.Item.MetadataLocked === true);
+  }, [detail.data]);
   const videoVersions = (detail.data?.Versions ?? []).filter(version => version.FileKind === "video");
   const playableVersions = videoVersions.filter(version => version.Status === "available");
   const total = items.data?.TotalRecordCount ?? 0;
@@ -141,6 +158,16 @@ export function Dashboard({ token, logout }: Props) {
         {detail.error && <p className="error" role="alert">无法加载作品详情。<button className="ghost" onClick={() => void detail.refetch()}>重试</button></p>}
         {selectedItem && detail.data && <>
           <p className="muted">{selectedItem.MediaType} · {detail.data.Versions.filter(version => version.FileKind === "video").length} 个视频版本</p>
+          <form className="collection-form" onSubmit={async event => { event.preventDefault(); setMetadataError(""); setMetadataSaving(true); try { await api.updateItemMetadata(token, selectedItemId!, { Title: metadataTitle, ReleaseYear: metadataYear ? Number(metadataYear) : null, CommunityRating: metadataRating ? Number(metadataRating) : null, Genres: metadataGenres.split(",").map(value => value.trim()).filter(Boolean), ActorNames: metadataActors.split(",").map(value => value.trim()).filter(Boolean), Locked: metadataLocked }); await queryClient.invalidateQueries({ queryKey: ["item", token, selectedItemId] }); } catch (cause) { setMetadataError(cause instanceof ApiError ? cause.message : "保存元数据失败"); } finally { setMetadataSaving(false); } }}>
+            <input aria-label="作品标题" value={metadataTitle} onChange={event => setMetadataTitle(event.target.value)} />
+            <input aria-label="上映年份" inputMode="numeric" value={metadataYear} onChange={event => setMetadataYear(event.target.value)} placeholder="年份" />
+            <input aria-label="社区评分" inputMode="decimal" value={metadataRating} onChange={event => setMetadataRating(event.target.value)} placeholder="评分" />
+            <input aria-label="类型" value={metadataGenres} onChange={event => setMetadataGenres(event.target.value)} placeholder="类型，逗号分隔" />
+            <input aria-label="演员" value={metadataActors} onChange={event => setMetadataActors(event.target.value)} placeholder="演员，逗号分隔" />
+            <label className="check"><input type="checkbox" checked={metadataLocked} onChange={event => setMetadataLocked(event.target.checked)} />锁定元数据</label>
+            <button type="submit" disabled={metadataSaving}>{metadataSaving ? "保存中…" : "保存元数据"}</button>
+          </form>
+          {metadataError && <p className="error" role="alert">{metadataError}</p>}
           {playableVersions.length === 0 && <p className="muted">没有可播放的视频版本。</p>}
           <div className="versions">{videoVersions.map(version => <button key={version.Id} className="version" onClick={() => { if (version.Status !== "available") return; setSelectedItemId(null); setSelectedPlayback({ item: { ...selectedItem, VersionId: version.Id, FileKind: version.FileKind, VersionStatus: version.Status, ProbeStatus: version.ProbeStatus }, versionId: version.Id }); }} disabled={version.Status !== "available"}>
             <strong>{version.RelativePath}</strong><span>{formatBytes(version.SizeBytes)} · {version.Status === "missing" ? "源文件缺失" : `探测：${version.ProbeStatus}`}</span><small>{version.Status === "available" ? "播放此版本" : "暂不可播放"}</small>

@@ -82,6 +82,9 @@ struct ItemInfo {
     community_rating: Option<f64>,
     hdr: bool,
     normalized_title: Option<String>,
+    metadata_locked: bool,
+    genres: Vec<String>,
+    actor_names: Vec<String>,
 }
 
 #[derive(Serialize, FromRow)]
@@ -202,7 +205,10 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/media/sources", post(add_source).get(list_sources))
         .route("/api/v1/media/sources/{id}/scan", post(start_scan))
         .route("/api/v1/media/items", get(list_items))
-        .route("/api/v1/media/items/{id}", get(get_item))
+        .route(
+            "/api/v1/media/items/{id}",
+            get(get_item).put(update_item_metadata),
+        )
         .route(
             "/api/v1/media/collections",
             post(create_collection).get(list_collections),
@@ -1108,12 +1114,70 @@ async fn export_collection(
     collection_items(State(state), context, AxumPath(id), Query(query)).await
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ItemMetadataUpdate {
+    title: Option<String>,
+    release_year: Option<i32>,
+    community_rating: Option<f64>,
+    country_codes: Option<Vec<String>>,
+    languages: Option<Vec<String>>,
+    genres: Option<Vec<String>>,
+    actor_names: Option<Vec<String>>,
+    hdr: Option<bool>,
+    locked: Option<bool>,
+}
+
+fn valid_metadata_list(values: &Option<Vec<String>>) -> bool {
+    values.as_ref().is_none_or(|items| {
+        items.len() <= 100
+            && items.iter().all(|value| {
+                !value.trim().is_empty()
+                    && value.len() <= 128
+                    && !value.chars().any(char::is_control)
+            })
+    })
+}
+
+async fn update_item_metadata(
+    State(state): State<AppState>,
+    context: AuthContext,
+    AxumPath(id): AxumPath<Uuid>,
+    Json(body): Json<ItemMetadataUpdate>,
+) -> Result<Response, AuthError> {
+    context.require_admin()?;
+    if body.title.as_ref().is_some_and(|value| {
+        value.trim().is_empty() || value.len() > 1024 || value.chars().any(char::is_control)
+    }) || body
+        .release_year
+        .is_some_and(|value| !(1800..=3000).contains(&value))
+        || body
+            .community_rating
+            .is_some_and(|value| !value.is_finite() || !(0.0..=10.0).contains(&value))
+        || !valid_metadata_list(&body.country_codes)
+        || !valid_metadata_list(&body.languages)
+        || !valid_metadata_list(&body.genres)
+        || !valid_metadata_list(&body.actor_names)
+    {
+        return Err(AuthError::BadRequest);
+    }
+    let result = sqlx::query("UPDATE media_items SET title=COALESCE($3,title),normalized_title=COALESCE($4,normalized_title),release_year=COALESCE($5,release_year),community_rating=COALESCE($6,community_rating),country_codes=COALESCE($7,country_codes),languages=COALESCE($8,languages),genres=COALESCE($9,genres),actor_names=COALESCE($10,actor_names),hdr=COALESCE($11,hdr),metadata_locked=COALESCE($12,metadata_locked),metadata_source='user',updated_at=clock_timestamp() WHERE id=$1 AND server_id=$2")
+        .bind(id).bind(context.server_id).bind(body.title.as_deref().map(str::trim))
+        .bind(body.title.as_deref().map(|value|value.chars().flat_map(char::to_lowercase).filter(|value|value.is_alphanumeric()).collect::<String>()))
+        .bind(body.release_year).bind(body.community_rating).bind(body.country_codes).bind(body.languages).bind(body.genres).bind(body.actor_names).bind(body.hdr).bind(body.locked)
+        .execute(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
+    if result.rows_affected() != 1 {
+        return Err(AuthError::Forbidden);
+    }
+    get_item(State(state), context, AxumPath(id)).await
+}
+
 async fn get_item(
     State(state): State<AppState>,
     context: AuthContext,
     AxumPath(id): AxumPath<Uuid>,
 ) -> Result<Response, AuthError> {
-    let item: ItemInfo = sqlx::query_as("SELECT id,title,media_type,created_at,updated_at,release_year,community_rating,hdr,normalized_title FROM media_items WHERE id=$1 AND server_id=$2")
+    let item: ItemInfo = sqlx::query_as("SELECT id,title,media_type,created_at,updated_at,release_year,community_rating,hdr,normalized_title,metadata_locked,genres,actor_names FROM media_items WHERE id=$1 AND server_id=$2")
         .bind(id).bind(context.server_id).fetch_optional(&state.pool).await.map_err(|_| AuthError::Unavailable)?.ok_or(AuthError::Forbidden)?;
     let versions: Vec<VersionSummary> = sqlx::query_as("SELECT v.id,v.item_id,v.source_id,v.relative_path,v.file_kind,v.size_bytes,v.mtime_ns,v.status,v.probe_status,(v.reference_uri IS NOT NULL) AS is_reference,v.created_at,v.updated_at FROM media_versions v JOIN media_sources s ON s.id=v.source_id WHERE v.item_id=$1 AND s.server_id=$2 ORDER BY v.status,v.id")
         .bind(id).bind(context.server_id).fetch_all(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
