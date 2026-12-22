@@ -802,6 +802,84 @@ async fn delete_connection(
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
+fn validate_collection_definition(definition: &serde_json::Value) -> Result<(), AuthError> {
+    let Some(object) = definition.as_object() else {
+        return Err(AuthError::BadRequest);
+    };
+    for key in object.keys() {
+        if !matches!(
+            key.as_str(),
+            "unwatchedOnly"
+                | "excludeTitle"
+                | "minYear"
+                | "maxYear"
+                | "minRating"
+                | "hdr"
+                | "countries"
+                | "languages"
+                | "genres"
+                | "actors"
+                | "any"
+                | "all"
+                | "not"
+        ) {
+            return Err(AuthError::BadRequest);
+        }
+    }
+    if object
+        .get("unwatchedOnly")
+        .is_some_and(|value| !value.is_boolean())
+        || object.get("hdr").is_some_and(|value| !value.is_boolean())
+    {
+        return Err(AuthError::BadRequest);
+    }
+    if object.get("excludeTitle").is_some_and(|value| {
+        value.as_str().is_none_or(|value| {
+            value.is_empty() || value.len() > 256 || value.chars().any(char::is_control)
+        })
+    }) {
+        return Err(AuthError::BadRequest);
+    }
+    for key in ["minYear", "maxYear"] {
+        if object.get(key).is_some_and(|value| {
+            value
+                .as_i64()
+                .is_none_or(|value| !(1800..=3000).contains(&value))
+        }) {
+            return Err(AuthError::BadRequest);
+        }
+    }
+    if object.get("minRating").is_some_and(|value| {
+        value
+            .as_f64()
+            .is_none_or(|value| !(0.0..=10.0).contains(&value))
+    }) {
+        return Err(AuthError::BadRequest);
+    }
+    for key in ["countries", "languages", "genres", "actors"] {
+        if let Some(value) = object.get(key) {
+            let Some(values) = value.as_array() else {
+                return Err(AuthError::BadRequest);
+            };
+            if values.len() > 100
+                || values.iter().any(|value| {
+                    value.as_str().is_none_or(|value| {
+                        value.is_empty() || value.len() > 128 || value.chars().any(char::is_control)
+                    })
+                })
+            {
+                return Err(AuthError::BadRequest);
+            }
+        }
+    }
+    for key in ["any", "all", "not"] {
+        if object.get(key).is_some_and(|value| !value.is_array()) {
+            return Err(AuthError::BadRequest);
+        }
+    }
+    Ok(())
+}
+
 async fn create_collection(
     State(state): State<AppState>,
     context: AuthContext,
@@ -814,6 +892,7 @@ async fn create_collection(
     {
         return Err(AuthError::BadRequest);
     }
+    validate_collection_definition(&body.definition)?;
     let collection: CollectionSummary = sqlx::query_as(
         "INSERT INTO media_collections(id,server_id,name,definition) VALUES($1,$2,$3,$4) RETURNING id,name,definition,created_at,updated_at",
     )
@@ -854,6 +933,7 @@ async fn update_collection(
     {
         return Err(AuthError::BadRequest);
     }
+    validate_collection_definition(&body.definition)?;
     let collection: CollectionSummary = sqlx::query_as(
         "UPDATE media_collections SET name=$3,definition=$4,updated_at=clock_timestamp() WHERE id=$1 AND server_id=$2 RETURNING id,name,definition,created_at,updated_at",
     )
@@ -942,8 +1022,27 @@ async fn collection_items(
     let countries = definition_strings(&definition, "countries");
     let languages = definition_strings(&definition, "languages");
     let genres = definition_strings(&definition, "genres");
+    let actors = definition_strings(&definition, "actors");
+    let _any_titles = definition_strings(&definition, "any").map(|values| {
+        values
+            .iter()
+            .map(|value| format!("%{value}%"))
+            .collect::<Vec<_>>()
+    });
+    let _all_titles = definition_strings(&definition, "all").map(|values| {
+        values
+            .iter()
+            .map(|value| format!("%{value}%"))
+            .collect::<Vec<_>>()
+    });
+    let _not_titles = definition_strings(&definition, "not").map(|values| {
+        values
+            .iter()
+            .map(|value| format!("%{value}%"))
+            .collect::<Vec<_>>()
+    });
     let total: i64 = sqlx::query_scalar(
-        "SELECT count(DISTINCT i.id) FROM media_items i JOIN media_versions v ON v.item_id=i.id JOIN media_sources s ON s.id=v.source_id LEFT JOIN playback_progress p ON p.server_id=i.server_id AND p.user_id=$1 AND p.item_id=i.id WHERE i.server_id=$2 AND v.status='available' AND v.file_kind='video' AND ($3::text IS NULL OR i.title ILIKE $3) AND ($4::text IS NULL OR i.title NOT ILIKE $4) AND ($5::boolean=FALSE OR COALESCE(p.completed,FALSE)=FALSE) AND ($6::int IS NULL OR i.release_year >= $6) AND ($7::int IS NULL OR i.release_year <= $7) AND ($8::double precision IS NULL OR i.community_rating >= $8) AND ($9::boolean IS NULL OR i.hdr=$9) AND ($10::text[] IS NULL OR i.country_codes && $10) AND ($11::text[] IS NULL OR i.languages && $11) AND ($12::text[] IS NULL OR i.genres && $12)",
+        "SELECT count(DISTINCT i.id) FROM media_items i JOIN media_versions v ON v.item_id=i.id JOIN media_sources s ON s.id=v.source_id LEFT JOIN playback_progress p ON p.server_id=i.server_id AND p.user_id=$1 AND p.item_id=i.id WHERE i.server_id=$2 AND v.status='available' AND v.file_kind='video' AND ($3::text IS NULL OR i.title ILIKE $3) AND ($4::text IS NULL OR i.title NOT ILIKE $4) AND ($5::boolean=FALSE OR COALESCE(p.completed,FALSE)=FALSE) AND ($6::int IS NULL OR i.release_year >= $6) AND ($7::int IS NULL OR i.release_year <= $7) AND ($8::double precision IS NULL OR i.community_rating >= $8) AND ($9::boolean IS NULL OR i.hdr=$9) AND ($10::text[] IS NULL OR i.country_codes && $10) AND ($11::text[] IS NULL OR i.languages && $11) AND ($12::text[] IS NULL OR i.genres && $12) AND ($13::text[] IS NULL OR i.actor_names && $13) AND (COALESCE(cardinality($14::text[]),0)=0 OR EXISTS (SELECT 1 FROM unnest($14::text[]) needle WHERE i.title ILIKE needle)) AND (COALESCE(cardinality($15::text[]),0)=0 OR NOT EXISTS (SELECT 1 FROM unnest($15::text[]) needle WHERE i.title NOT ILIKE needle)) AND NOT EXISTS (SELECT 1 FROM unnest(COALESCE($16::text[],'{}')) needle WHERE i.title ILIKE needle)",
     )
     .bind(context.user_id)
     .bind(context.server_id)
@@ -957,11 +1056,15 @@ async fn collection_items(
     .bind(&countries)
     .bind(&languages)
     .bind(&genres)
+    .bind(&actors)
+    .bind(&_any_titles)
+    .bind(&_all_titles)
+    .bind(&_not_titles)
     .fetch_one(&state.pool)
     .await
     .map_err(|_| AuthError::Unavailable)?;
     let items: Vec<ItemSummary> = sqlx::query_as(
-        "SELECT i.id,i.title,i.media_type,i.created_at,i.updated_at,v.id AS version_id FROM media_items i JOIN media_versions v ON v.item_id=i.id JOIN media_sources s ON s.id=v.source_id LEFT JOIN playback_progress p ON p.server_id=i.server_id AND p.user_id=$1 AND p.item_id=i.id WHERE i.server_id=$2 AND v.status='available' AND v.file_kind='video' AND ($3::text IS NULL OR i.title ILIKE $3) AND ($4::text IS NULL OR i.title NOT ILIKE $4) AND ($5::boolean=FALSE OR COALESCE(p.completed,FALSE)=FALSE) AND ($6::int IS NULL OR i.release_year >= $6) AND ($7::int IS NULL OR i.release_year <= $7) AND ($8::double precision IS NULL OR i.community_rating >= $8) AND ($9::boolean IS NULL OR i.hdr=$9) AND ($10::text[] IS NULL OR i.country_codes && $10) AND ($11::text[] IS NULL OR i.languages && $11) AND ($12::text[] IS NULL OR i.genres && $12) ORDER BY i.title,i.id LIMIT $13 OFFSET $14",
+        "SELECT i.id,i.title,i.media_type,i.created_at,i.updated_at,v.id AS version_id FROM media_items i JOIN media_versions v ON v.item_id=i.id JOIN media_sources s ON s.id=v.source_id LEFT JOIN playback_progress p ON p.server_id=i.server_id AND p.user_id=$1 AND p.item_id=i.id WHERE i.server_id=$2 AND v.status='available' AND v.file_kind='video' AND ($3::text IS NULL OR i.title ILIKE $3) AND ($4::text IS NULL OR i.title NOT ILIKE $4) AND ($5::boolean=FALSE OR COALESCE(p.completed,FALSE)=FALSE) AND ($6::int IS NULL OR i.release_year >= $6) AND ($7::int IS NULL OR i.release_year <= $7) AND ($8::double precision IS NULL OR i.community_rating >= $8) AND ($9::boolean IS NULL OR i.hdr=$9) AND ($10::text[] IS NULL OR i.country_codes && $10) AND ($11::text[] IS NULL OR i.languages && $11) AND ($12::text[] IS NULL OR i.genres && $12) AND ($13::text[] IS NULL OR i.actor_names && $13) AND (COALESCE(cardinality($14::text[]),0)=0 OR EXISTS (SELECT 1 FROM unnest($14::text[]) needle WHERE i.title ILIKE needle)) AND (COALESCE(cardinality($15::text[]),0)=0 OR NOT EXISTS (SELECT 1 FROM unnest($15::text[]) needle WHERE i.title NOT ILIKE needle)) AND NOT EXISTS (SELECT 1 FROM unnest(COALESCE($16::text[],'{}')) needle WHERE i.title ILIKE needle) ORDER BY i.title,i.id LIMIT $17 OFFSET $18",
     )
     .bind(context.user_id)
     .bind(context.server_id)
@@ -975,6 +1078,10 @@ async fn collection_items(
     .bind(&countries)
     .bind(&languages)
     .bind(&genres)
+    .bind(&actors)
+    .bind(&_any_titles)
+    .bind(&_all_titles)
+    .bind(&_not_titles)
     .bind(limit)
     .bind(start)
     .fetch_all(&state.pool)

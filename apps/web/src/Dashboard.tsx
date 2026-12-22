@@ -19,6 +19,11 @@ export function Dashboard({ token, logout }: Props) {
   const [collectionName, setCollectionName] = useState("");
   const [collectionTitleExclusion, setCollectionTitleExclusion] = useState("");
   const [collectionUnwatched, setCollectionUnwatched] = useState(true);
+  const [collectionMinYear, setCollectionMinYear] = useState("");
+  const [collectionMinRating, setCollectionMinRating] = useState("");
+  const [collectionHdr, setCollectionHdr] = useState(false);
+  const [collectionCountries, setCollectionCountries] = useState("");
+  const [editingCollectionId, setEditingCollectionId] = useState<string | null>(null);
   const [collectionError, setCollectionError] = useState("");
   const collections = useQuery({ queryKey: ["collections", token], queryFn: () => api.collections(token) });
   const sources = useQuery({ queryKey: ["sources", token], queryFn: () => api.sources(token) });
@@ -88,16 +93,21 @@ export function Dashboard({ token, logout }: Props) {
       </section>
       <section className="card collections">
         <div className="catalog-head"><div><p className="eyebrow">SMART COLLECTIONS</p><h2>动态栏目</h2></div><span className="muted">M3</span></div>
-        <form className="collection-form" onSubmit={async event => { event.preventDefault(); setCollectionError(""); try { await api.createCollection(token, collectionName, { unwatchedOnly: collectionUnwatched, ...(collectionTitleExclusion ? { excludeTitle: collectionTitleExclusion } : {}) }); setCollectionName(""); setCollectionTitleExclusion(""); await queryClient.invalidateQueries({ queryKey: ["collections", token] }); } catch (cause) { setCollectionError(cause instanceof ApiError ? cause.message : "保存动态栏目失败"); } }}>
+        <form className="collection-form" onSubmit={async event => { event.preventDefault(); setCollectionError(""); const definition: Record<string, unknown> = { unwatchedOnly: collectionUnwatched, hdr: collectionHdr, ...(collectionTitleExclusion ? { excludeTitle: collectionTitleExclusion } : {}), ...(collectionMinYear ? { minYear: Number(collectionMinYear) } : {}), ...(collectionMinRating ? { minRating: Number(collectionMinRating) } : {}), ...(collectionCountries ? { countries: collectionCountries.split(",").map(value => value.trim()).filter(Boolean) } : {}) }; try { if (editingCollectionId) await api.updateCollection(token, editingCollectionId, collectionName, definition); else await api.createCollection(token, collectionName, definition); setCollectionName(""); setCollectionTitleExclusion(""); setCollectionMinYear(""); setCollectionMinRating(""); setCollectionCountries(""); setCollectionHdr(false); setEditingCollectionId(null); await queryClient.invalidateQueries({ queryKey: ["collections", token] }); } catch (cause) { setCollectionError(cause instanceof ApiError ? cause.message : "保存动态栏目失败"); } }}>
           <input required value={collectionName} onChange={event => setCollectionName(event.target.value)} placeholder="栏目名称" aria-label="动态栏目名称" />
           <input value={collectionTitleExclusion} onChange={event => setCollectionTitleExclusion(event.target.value)} placeholder="排除标题（可选）" aria-label="排除标题" />
+          <input value={collectionMinYear} onChange={event => setCollectionMinYear(event.target.value)} inputMode="numeric" placeholder="起始年份" aria-label="起始年份" />
+          <input value={collectionMinRating} onChange={event => setCollectionMinRating(event.target.value)} inputMode="decimal" placeholder="最低评分" aria-label="最低评分" />
+          <input value={collectionCountries} onChange={event => setCollectionCountries(event.target.value)} placeholder="国家（逗号分隔）" aria-label="国家" />
           <label className="check"><input type="checkbox" checked={collectionUnwatched} onChange={event => setCollectionUnwatched(event.target.checked)} />只显示未看完</label>
-          <button type="submit">保存栏目</button>
+          <label className="check"><input type="checkbox" checked={collectionHdr} onChange={event => setCollectionHdr(event.target.checked)} />仅 HDR</label>
+          <button type="submit">{editingCollectionId ? "更新栏目" : "保存栏目"}</button>
+          {editingCollectionId && <button type="button" className="ghost" onClick={() => { setEditingCollectionId(null); setCollectionName(""); }}>取消编辑</button>}
         </form>
         {collectionError && <p className="error" role="alert">{collectionError}</p>}
         {collections.isLoading && <p className="muted">加载栏目…</p>}
         {collections.error && <p className="error" role="alert">无法加载动态栏目。<button className="ghost" onClick={() => void collections.refetch()}>重试</button></p>}
-        <div className="collection-list">{(collections.data ?? []).map(collection => <div className="collection-row" key={collection.Id}><strong>{collection.Name}</strong><small>{collection.Definition.unwatchedOnly ? "未看完" : "全部"}{typeof collection.Definition.excludeTitle === "string" ? ` · 排除 ${collection.Definition.excludeTitle}` : ""}</small><button className="ghost" onClick={async () => { await api.deleteCollection(token, collection.Id); await queryClient.invalidateQueries({ queryKey: ["collections", token] }); }}>删除</button></div>)}</div>
+        <div className="collection-list">{(collections.data ?? []).map(collection => <div className="collection-row" key={collection.Id}><strong>{collection.Name}</strong><small>{collection.Definition.unwatchedOnly ? "未看完" : "全部"}{typeof collection.Definition.excludeTitle === "string" ? ` · 排除 ${collection.Definition.excludeTitle}` : ""}</small><button className="ghost" onClick={() => { setEditingCollectionId(collection.Id); setCollectionName(collection.Name); setCollectionTitleExclusion(typeof collection.Definition.excludeTitle === "string" ? collection.Definition.excludeTitle : ""); setCollectionUnwatched(collection.Definition.unwatchedOnly === true); setCollectionHdr(collection.Definition.hdr === true); setCollectionMinYear(typeof collection.Definition.minYear === "number" ? String(collection.Definition.minYear) : ""); setCollectionMinRating(typeof collection.Definition.minRating === "number" ? String(collection.Definition.minRating) : ""); setCollectionCountries(Array.isArray(collection.Definition.countries) ? collection.Definition.countries.join(",") : ""); }}>编辑</button><button className="ghost" onClick={async () => { await api.deleteCollection(token, collection.Id); await queryClient.invalidateQueries({ queryKey: ["collections", token] }); }}>删除</button></div>)}</div>
       </section>
       <section className="card catalog">
         <div className="catalog-head">

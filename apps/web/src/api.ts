@@ -47,6 +47,7 @@ export class YunovaApi {
   createCollection(token: string, name: string, definition: Record<string, unknown>) {
     return this.request<MediaCollection>("/api/v1/media/collections", { method: "POST", headers: { "X-Emby-Token": token }, body: JSON.stringify({ Name: name, Definition: definition }) });
   }
+  updateCollection(token: string, id: string, name: string, definition: Record<string, unknown>) { return this.request<MediaCollection>(`/api/v1/media/collections/${encodeURIComponent(id)}`, { method: "PUT", headers: { "X-Emby-Token": token }, body: JSON.stringify({ Name: name, Definition: definition }) }); }
   deleteCollection(token: string, id: string) { return this.request<void>(`/api/v1/media/collections/${encodeURIComponent(id)}`, { method: "DELETE", headers: { "X-Emby-Token": token } }); }
   collectionItems(token: string, id: string, startIndex = 0, limit = 50) {
     const params = new URLSearchParams({ StartIndex: String(Math.max(0, Math.floor(startIndex))), Limit: String(Math.max(1, Math.min(100, Math.floor(limit)))) });
