@@ -157,7 +157,10 @@ export function Dashboard({ token, logout }: Props) {
         {detail.isLoading && <p className="muted">正在加载作品与版本…</p>}
         {detail.error && <p className="error" role="alert">无法加载作品详情。<button className="ghost" onClick={() => void detail.refetch()}>重试</button></p>}
         {selectedItem && detail.data && <>
-          <p className="muted">{selectedItem.MediaType} · {detail.data.Versions.filter(version => version.FileKind === "video").length} 个视频版本</p>
+          {selectedItem.PosterUrl && <img className="metadata-poster" src={selectedItem.PosterUrl} alt={`${selectedItem.Title} 海报`} loading="lazy" />}
+          {selectedItem.BackdropUrl && <img className="metadata-backdrop" src={selectedItem.BackdropUrl} alt="" loading="lazy" />}
+          {selectedItem.Overview && <p className="overview">{selectedItem.Overview}</p>}
+          <p className="muted">{selectedItem.MediaType} · {selectedItem.ReleaseYear ?? "年份未知"} · {selectedItem.CommunityRating ?? "暂无评分"} · {detail.data.Versions.filter(version => version.FileKind === "video").length} 个视频版本</p>
           <form className="collection-form" onSubmit={async event => { event.preventDefault(); setMetadataError(""); setMetadataSaving(true); try { await api.updateItemMetadata(token, selectedItemId!, { Title: metadataTitle, ReleaseYear: metadataYear ? Number(metadataYear) : null, CommunityRating: metadataRating ? Number(metadataRating) : null, Genres: metadataGenres.split(",").map(value => value.trim()).filter(Boolean), ActorNames: metadataActors.split(",").map(value => value.trim()).filter(Boolean), Locked: metadataLocked }); await queryClient.invalidateQueries({ queryKey: ["item", token, selectedItemId] }); } catch (cause) { setMetadataError(cause instanceof ApiError ? cause.message : "保存元数据失败"); } finally { setMetadataSaving(false); } }}>
             <input aria-label="作品标题" value={metadataTitle} onChange={event => setMetadataTitle(event.target.value)} />
             <input aria-label="上映年份" inputMode="numeric" value={metadataYear} onChange={event => setMetadataYear(event.target.value)} placeholder="年份" />

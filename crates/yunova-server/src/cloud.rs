@@ -313,9 +313,9 @@ struct DriveChange {
 
 #[derive(Debug, serde::Deserialize)]
 struct DriveChangeFile {
-    _id: String,
+    id: String,
     name: Option<String>,
-    _mime_type: Option<String>,
+    mime_type: Option<String>,
     size: Option<String>,
     modified_time: Option<String>,
     trashed: Option<bool>,
@@ -332,7 +332,7 @@ struct DriveFilesResponse {
 struct DriveFile {
     id: String,
     name: String,
-    _mime_type: Option<String>,
+    mime_type: Option<String>,
     size: Option<String>,
     modified_time: Option<String>,
     trashed: Option<bool>,
@@ -590,6 +590,13 @@ async fn sync_drive_core(
                     .bind(id).bind(&change.file_id).execute(pool).await.map_err(|_|AuthError::Unavailable)?;
             }
             if let Some(file) = change.file.as_ref() {
+                if file
+                    .mime_type
+                    .as_deref()
+                    .is_some_and(|mime| mime.starts_with("application/vnd.google-apps."))
+                {
+                    continue;
+                }
                 if let Some(name) = file.name.as_deref() {
                     if let Some(indexed) = drive_index_file(
                         &change.file_id,
@@ -632,7 +639,12 @@ async fn sync_drive_core(
                 return Err(AuthError::Unavailable);
             }
             for file in page.files {
-                if file.trashed != Some(true) {
+                if file.trashed != Some(true)
+                    && file
+                        .mime_type
+                        .as_deref()
+                        .is_none_or(|mime| !mime.starts_with("application/vnd.google-apps."))
+                {
                     if let Some(indexed) = drive_index_file(
                         &file.id,
                         &file.name,

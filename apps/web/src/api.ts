@@ -15,7 +15,7 @@ export type MediaVersion = {
   ProbeStatus: "pending" | "available" | "unavailable" | "failed";
 };
 export type ItemDetail = {
-  Item: Pick<MediaItem, "Id" | "Title" | "MediaType"> & { CreatedAt?: string; UpdatedAt?: string };
+  Item: Pick<MediaItem, "Id" | "Title" | "MediaType"> & { CreatedAt?: string; UpdatedAt?: string; ReleaseYear?: number | null; CommunityRating?: number | null; Genres?: string[]; ActorNames?: string[]; PosterUrl?: string | null; BackdropUrl?: string | null; MetadataLocked?: boolean };
   Versions: MediaVersion[];
 };
 export type PlaybackSession = { id: string; itemId: string; versionId: string; state: string; positionMs: number; durationMs: number; sequence: number };

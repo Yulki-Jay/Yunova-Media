@@ -90,6 +90,8 @@ struct ItemInfo {
     overview: Option<String>,
     poster_path: Option<String>,
     backdrop_path: Option<String>,
+    poster_url: Option<String>,
+    backdrop_url: Option<String>,
 }
 
 #[derive(Serialize, FromRow)]
@@ -1237,23 +1239,6 @@ async fn update_item_metadata(
         || !valid_metadata_list(&body.languages)
         || !valid_metadata_list(&body.genres)
         || !valid_metadata_list(&body.actor_names)
-        || body.tmdb_id.is_some_and(|value| value <= 0)
-        || body
-            .original_title
-            .as_ref()
-            .is_some_and(|value| value.len() > 1024 || value.chars().any(char::is_control))
-        || body
-            .overview
-            .as_ref()
-            .is_some_and(|value| value.len() > 8192 || value.chars().any(char::is_control))
-        || body
-            .poster_path
-            .as_ref()
-            .is_some_and(|value| value.len() > 512 || !value.starts_with('/'))
-        || body
-            .backdrop_path
-            .as_ref()
-            .is_some_and(|value| value.len() > 512 || !value.starts_with('/'))
     {
         return Err(AuthError::BadRequest);
     }
@@ -1268,13 +1253,25 @@ async fn update_item_metadata(
     get_item(State(state), context, AxumPath(id)).await
 }
 
+fn artwork_url(path: Option<&str>, width: &str) -> Option<String> {
+    let path = path?;
+    if !valid_provider_image_path(path)
+        || !matches!(width, "w154" | "w342" | "w500" | "w780" | "original")
+    {
+        return None;
+    }
+    Some(format!("https://image.tmdb.org/t/p/{width}{path}"))
+}
+
 async fn get_item(
     State(state): State<AppState>,
     context: AuthContext,
     AxumPath(id): AxumPath<Uuid>,
 ) -> Result<Response, AuthError> {
-    let item: ItemInfo = sqlx::query_as("SELECT id,title,media_type,created_at,updated_at,release_year,community_rating,hdr,normalized_title,metadata_locked,genres,actor_names,tmdb_id,original_title,overview,poster_path,backdrop_path FROM media_items WHERE id=$1 AND server_id=$2")
+    let mut item: ItemInfo = sqlx::query_as("SELECT id,title,media_type,created_at,updated_at,release_year,community_rating,hdr,normalized_title,metadata_locked,genres,actor_names,tmdb_id,original_title,overview,poster_path,backdrop_path,NULL::text AS poster_url,NULL::text AS backdrop_url FROM media_items WHERE id=$1 AND server_id=$2")
         .bind(id).bind(context.server_id).fetch_optional(&state.pool).await.map_err(|_| AuthError::Unavailable)?.ok_or(AuthError::Forbidden)?;
+    item.poster_url = artwork_url(item.poster_path.as_deref(), "w342");
+    item.backdrop_url = artwork_url(item.backdrop_path.as_deref(), "w780");
     let versions: Vec<VersionSummary> = sqlx::query_as("SELECT v.id,v.item_id,v.source_id,v.relative_path,v.file_kind,v.size_bytes,v.mtime_ns,v.status,v.probe_status,(v.reference_uri IS NOT NULL) AS is_reference,v.created_at,v.updated_at FROM media_versions v JOIN media_sources s ON s.id=v.source_id WHERE v.item_id=$1 AND s.server_id=$2 ORDER BY v.status,v.id")
         .bind(id).bind(context.server_id).fetch_all(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
     Ok(response(ItemDetail { item, versions }, StatusCode::OK))

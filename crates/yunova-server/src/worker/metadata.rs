@@ -46,7 +46,10 @@ struct MetadataCandidate {
 
 #[derive(Debug, serde::Deserialize)]
 struct TmdbSearch {
+    #[serde(default)]
     results: Vec<TmdbMovie>,
+    total_pages: Option<u32>,
+    page: Option<u32>,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -63,6 +66,18 @@ struct TmdbMovie {
     overview: Option<String>,
     poster_path: Option<String>,
     backdrop_path: Option<String>,
+    production_countries: Option<Vec<TmdbCountry>>,
+    spoken_languages: Option<Vec<TmdbLanguage>>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct TmdbCountry {
+    iso_3166_1: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct TmdbLanguage {
+    iso_639_1: String,
 }
 
 #[derive(Debug, serde::Deserialize)]
@@ -191,6 +206,11 @@ async fn fetch_tmdb_match(
         .json()
         .await
         .map_err(|_| "metadata_provider_invalid")?;
+    if result.page.is_some_and(|page| page != 1)
+        || result.total_pages.is_some_and(|pages| pages == 0)
+    {
+        return Ok(None);
+    }
     let expected = normalize(title);
     if expected.len() < 2 {
         return Ok(None);
@@ -231,6 +251,36 @@ async fn persist_tmdb(
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| "metadata_provider_unavailable")?;
+    let details_response = client
+        .get(format!("https://api.themoviedb.org/3/movie/{}", movie.id))
+        .bearer_auth(token)
+        .query(&[("language", "en-US")])
+        .send()
+        .await
+        .map_err(|_| "metadata_provider_unavailable")?;
+    if !details_response.status().is_success() {
+        return Err("metadata_provider_failed");
+    }
+    let details: TmdbMovie = details_response
+        .json()
+        .await
+        .map_err(|_| "metadata_provider_invalid")?;
+    let countries: Vec<String> = details
+        .production_countries
+        .unwrap_or_default()
+        .into_iter()
+        .map(|value| value.iso_3166_1)
+        .filter(|value| value.len() == 2)
+        .take(100)
+        .collect();
+    let languages: Vec<String> = details
+        .spoken_languages
+        .unwrap_or_default()
+        .into_iter()
+        .map(|value| value.iso_639_1)
+        .filter(|value| value.len() == 2)
+        .take(100)
+        .collect();
     let credits_response = client
         .get(format!(
             "https://api.themoviedb.org/3/movie/{}/credits",
@@ -294,7 +344,7 @@ async fn persist_tmdb(
             .and_then(Value::as_bool)
             .unwrap_or(false)
     {
-        sqlx::query("UPDATE media_items SET original_title=COALESCE($2,original_title),overview=COALESCE($3,overview),poster_path=COALESCE($4,poster_path),backdrop_path=COALESCE($5,backdrop_path),tmdb_id=$6,release_year=COALESCE($7,release_year),community_rating=COALESCE($8,community_rating),genres=CASE WHEN cardinality($9::text[])>0 THEN $9 ELSE genres END,actor_names=CASE WHEN cardinality($10::text[])>0 THEN $10 ELSE actor_names END,metadata_source='tmdb',updated_at=clock_timestamp() WHERE id=$1 AND (NOT metadata_locked OR $11)")
+        sqlx::query("UPDATE media_items SET original_title=COALESCE($2,original_title),overview=COALESCE($3,overview),poster_path=COALESCE($4,poster_path),backdrop_path=COALESCE($5,backdrop_path),tmdb_id=$6,release_year=COALESCE($7,release_year),community_rating=COALESCE($8,community_rating),genres=CASE WHEN cardinality($9::text[])>0 THEN $9 ELSE genres END,actor_names=CASE WHEN cardinality($10::text[])>0 THEN $10 ELSE actor_names END,country_codes=CASE WHEN cardinality($11::text[])>0 THEN $11 ELSE country_codes END,languages=CASE WHEN cardinality($12::text[])>0 THEN $12 ELSE languages END,metadata_source='tmdb',updated_at=clock_timestamp() WHERE id=$1 AND (NOT metadata_locked OR $13)")
             .bind(candidate.id)
             .bind((!movie.original_title.is_empty()).then_some(movie.original_title.as_str()))
             .bind(movie.overview.as_deref())
@@ -305,6 +355,8 @@ async fn persist_tmdb(
             .bind(movie.vote_average)
             .bind(&genres)
             .bind(&actors)
+            .bind(&countries)
+            .bind(&languages)
             .bind(task.payload.get("force_provider").and_then(Value::as_bool).unwrap_or(false))
             .execute(&mut *tx).await.map_err(|_|"metadata_write_failed")?;
         let alias = movie.original_title.trim();

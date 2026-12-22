@@ -55,3 +55,7 @@ PostgreSQL custom archive 备份和显式确认恢复入口见 [`backup-restore.
 ## 健康探针
 
 容器使用 `/usr/local/bin/yunova-server --healthcheck` 通过本机 TCP 请求 ready 端点，不解析任意外部地址，不跟随重定向。部署平台应将 live 与 ready 分开使用；数据库故障时不要让编排器因 live 失败重启服务。
+
+## TMDB 元数据与 artwork
+
+设置 `YUNOVA_TMDB_READ_ACCESS_TOKEN` 后，metadata worker 可通过 TMDB API 读取匹配结果；未设置时仅使用本地文件名提取结果。TMDB 返回的 poster/backdrop provider path 在作品详情中拼接到 TMDB image endpoint，并使用浏览器 lazy loading，不会下载图片到服务端缓存。使用前须按 TMDB 当前 terms/FAQ 完成署名和授权核对；商业产品需要先取得 TMDB 商业许可。该 provider 没有取代用户元数据锁定和管理员纠错入口。
