@@ -162,6 +162,29 @@ struct CollectionSummary {
     updated_at: OffsetDateTime,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ConnectionRequest {
+    name: String,
+    kind: String,
+    endpoint: Option<String>,
+    config: serde_json::Value,
+}
+
+#[derive(Serialize, FromRow)]
+#[serde(rename_all = "PascalCase")]
+struct ConnectionSummary {
+    id: Uuid,
+    name: String,
+    kind: String,
+    endpoint: Option<String>,
+    config: serde_json::Value,
+    status: String,
+    last_error_code: Option<String>,
+    created_at: OffsetDateTime,
+    updated_at: OffsetDateTime,
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/v1/media/sources", post(add_source).get(list_sources))
@@ -179,6 +202,18 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/media/collections/{id}/items",
             get(collection_items),
+        )
+        .route(
+            "/api/v1/media/collections/{id}/export",
+            get(export_collection),
+        )
+        .route(
+            "/api/v1/media/connections",
+            post(create_connection).get(list_connections),
+        )
+        .route(
+            "/api/v1/media/connections/{id}",
+            axum::routing::delete(delete_connection),
         )
         .route(
             "/api/v1/media/sources/{source_id}/scan-status",
@@ -304,6 +339,74 @@ async fn list_items(
         },
         StatusCode::OK,
     ))
+}
+
+fn valid_connection_kind(kind: &str) -> bool {
+    matches!(kind, "webdav" | "google_drive" | "strm")
+}
+
+async fn create_connection(
+    State(state): State<AppState>,
+    context: AuthContext,
+    Json(body): Json<ConnectionRequest>,
+) -> Result<Response, AuthError> {
+    context.require_admin()?;
+    if body.name.trim().is_empty() || body.name.len() > 200 || !valid_connection_kind(&body.kind) {
+        return Err(AuthError::BadRequest);
+    }
+    if body
+        .endpoint
+        .as_ref()
+        .is_some_and(|value| value.len() > 4096 || value.chars().any(char::is_control))
+    {
+        return Err(AuthError::BadRequest);
+    }
+    let connection: ConnectionSummary = sqlx::query_as(
+        "INSERT INTO media_source_connections(id,server_id,name,kind,endpoint,config) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,name,kind,endpoint,config,status,last_error_code,created_at,updated_at",
+    )
+    .bind(Uuid::new_v4())
+    .bind(context.server_id)
+    .bind(body.name.trim())
+    .bind(body.kind)
+    .bind(body.endpoint)
+    .bind(body.config)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    Ok(response(connection, StatusCode::CREATED))
+}
+
+async fn list_connections(
+    State(state): State<AppState>,
+    context: AuthContext,
+) -> Result<Response, AuthError> {
+    context.require_admin()?;
+    let connections: Vec<ConnectionSummary> = sqlx::query_as(
+        "SELECT id,name,kind,endpoint,config,status,last_error_code,created_at,updated_at FROM media_source_connections WHERE server_id=$1 ORDER BY name,id",
+    )
+    .bind(context.server_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    Ok(response(connections, StatusCode::OK))
+}
+
+async fn delete_connection(
+    State(state): State<AppState>,
+    context: AuthContext,
+    AxumPath(id): AxumPath<Uuid>,
+) -> Result<Response, AuthError> {
+    context.require_admin()?;
+    let result = sqlx::query("DELETE FROM media_source_connections WHERE id=$1 AND server_id=$2")
+        .bind(id)
+        .bind(context.server_id)
+        .execute(&state.pool)
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+    if result.rows_affected() != 1 {
+        return Err(AuthError::Forbidden);
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn create_collection(
@@ -492,6 +595,15 @@ async fn collection_items(
         },
         StatusCode::OK,
     ))
+}
+
+async fn export_collection(
+    State(state): State<AppState>,
+    context: AuthContext,
+    AxumPath(id): AxumPath<Uuid>,
+    Query(query): Query<ItemQuery>,
+) -> Result<Response, AuthError> {
+    collection_items(State(state), context, AxumPath(id), Query(query)).await
 }
 
 async fn get_item(
