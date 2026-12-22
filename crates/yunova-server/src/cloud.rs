@@ -102,6 +102,7 @@ async fn request_webdav(
         reqwest::Url::parse(endpoint).map_err(|_| "invalid_endpoint")?
     };
     let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(false)
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|_| "client_unavailable")?;
