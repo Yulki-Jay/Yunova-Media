@@ -468,14 +468,23 @@ async fn persist_drive_files(
     Ok(())
 }
 
-async fn sync_drive(
-    State(state): State<AppState>,
-    context: AuthContext,
-    Path(id): Path<Uuid>,
-) -> Result<Response, AuthError> {
-    context.require_admin()?;
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct DriveSyncResult {
+    connection_id: Uuid,
+    status: &'static str,
+    change_count: usize,
+    drive_files_seen: usize,
+    cursor_updated: bool,
+}
+
+async fn sync_drive_core(
+    pool: &sqlx::PgPool,
+    server_id: Uuid,
+    id: Uuid,
+) -> Result<DriveSyncResult, AuthError> {
     let row: Option<(String, serde_json::Value, Option<String>, Option<String>, Option<String>, Option<String>)> = sqlx::query_as("SELECT kind,config,credential_ciphertext,oauth_state,drive_page_token,client_secret_ciphertext FROM media_source_connections WHERE id=$1 AND server_id=$2")
-        .bind(id).bind(context.server_id).fetch_optional(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
+        .bind(id).bind(server_id).fetch_optional(pool).await.map_err(|_| AuthError::Unavailable)?;
     let Some((
         kind,
         config,
@@ -515,7 +524,7 @@ async fn sync_drive(
         .await
         .map_err(|_| AuthError::Unavailable)?;
     if !token_response.status().is_success() {
-        update_status(&state.pool, id, "error", Some("oauth_refresh_failed")).await;
+        update_status(pool, id, "error", Some("oauth_refresh_failed")).await;
         return Err(AuthError::Unavailable);
     }
     let refreshed: DriveTokenResponse = token_response
@@ -578,7 +587,7 @@ async fn sync_drive(
                     .is_some_and(|file| file.trashed == Some(true));
             if removed {
                 sqlx::query("INSERT INTO drive_change_tombstones(connection_id,file_id) VALUES($1,$2) ON CONFLICT(connection_id,file_id) DO UPDATE SET removed_at=clock_timestamp()")
-                    .bind(id).bind(&change.file_id).execute(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
+                    .bind(id).bind(&change.file_id).execute(pool).await.map_err(|_|AuthError::Unavailable)?;
             }
             if let Some(file) = change.file.as_ref() {
                 if let Some(name) = file.name.as_deref() {
@@ -647,12 +656,71 @@ async fn sync_drive(
         changes = full_files;
     }
     let source_id: Uuid = sqlx::query_scalar("INSERT INTO media_sources(id,server_id,root_path,canonical_root,connection_id,status) VALUES($1,$2,$3,$3,$4,'online') ON CONFLICT(server_id,canonical_root) DO UPDATE SET connection_id=EXCLUDED.connection_id,status='online',updated_at=clock_timestamp() RETURNING id")
-        .bind(Uuid::new_v4()).bind(context.server_id).bind(format!("drive://{id}")).bind(id).fetch_one(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
-    persist_drive_files(&state.pool, context.server_id, id, source_id, &changes).await?;
+        .bind(Uuid::new_v4()).bind(server_id).bind(format!("drive://{id}")).bind(id).fetch_one(pool).await.map_err(|_|AuthError::Unavailable)?;
+    persist_drive_files(pool, server_id, id, source_id, &changes).await?;
     sqlx::query("UPDATE media_source_connections SET drive_page_token=NULL,drive_sync_cursor=$3,status='online',last_error_code=NULL,updated_at=clock_timestamp() WHERE id=$1 AND server_id=$2")
-        .bind(id).bind(context.server_id).bind(&final_cursor).execute(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
+        .bind(id).bind(server_id).bind(&final_cursor).execute(pool).await.map_err(|_|AuthError::Unavailable)?;
     let _ = (refreshed.expires_in, refreshed.refresh_token);
-    Ok((StatusCode::OK,Json(json!({"ConnectionId":id,"Status":"online","ChangeCount":changes.len(),"DriveFilesSeen":files_seen,"DriveFilesComplete":true,"CursorUpdated":true}))).into_response())
+    Ok(DriveSyncResult {
+        connection_id: id,
+        status: "online",
+        change_count: changes.len(),
+        drive_files_seen: files_seen,
+        cursor_updated: true,
+    })
+}
+
+async fn sync_drive(
+    State(state): State<AppState>,
+    context: AuthContext,
+    Path(id): Path<Uuid>,
+) -> Result<Response, AuthError> {
+    context.require_admin()?;
+    let result = sync_drive_core(&state.pool, context.server_id, id).await?;
+    let _ = crate::tasks::enqueue(
+        &state.pool,
+        "media.drive.sync",
+        json!({"connection_id":id}),
+        Some(&format!("drive-sync:{}", id)),
+        crate::tasks::EnqueueOptions {
+            priority: 5,
+            available_at: Some(time::OffsetDateTime::now_utc() + time::Duration::minutes(15)),
+            ..Default::default()
+        },
+    )
+    .await;
+    Ok((StatusCode::OK, Json(result)).into_response())
+}
+
+pub(crate) async fn sync_drive_task(
+    pool: &sqlx::PgPool,
+    task: &crate::tasks::Task,
+    worker: &str,
+) -> Result<(), &'static str> {
+    let id = task
+        .payload
+        .get("connection_id")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|value| Uuid::parse_str(value).ok())
+        .ok_or("drive_invalid_payload")?;
+    let server_id: Uuid = sqlx::query_scalar(
+        "SELECT server_id FROM media_source_connections WHERE id=$1 AND kind='google_drive'",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| "drive_connection_missing")?
+    .ok_or("drive_connection_missing")?;
+    let _ = sync_drive_core(pool, server_id, id)
+        .await
+        .map_err(|_| "drive_sync_failed")?;
+    if !crate::tasks::complete_attempt(pool, task.id, worker, task.attempts)
+        .await
+        .map_err(|_| "drive_task_complete_failed")?
+    {
+        return Err("drive_task_lease_lost");
+    }
+    Ok(())
 }
 
 pub(crate) async fn stream_drive_file(

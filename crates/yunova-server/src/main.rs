@@ -83,6 +83,11 @@ async fn run() -> Result<(), &'static str> {
     let worker_task = tokio::spawn(async move {
         worker::scan::run(worker_pool, scan_stop_rx).await;
     });
+    let drive_pool = pool.clone();
+    let drive_stop_rx = worker_stop_rx.clone();
+    let drive_worker_task = tokio::spawn(async move {
+        worker::drive::run(drive_pool, drive_stop_rx).await;
+    });
     let probe_pool = pool.clone();
     let probe_stop_rx = worker_stop_rx.clone();
     let probe_worker_task = tokio::spawn(async move {
@@ -116,6 +121,7 @@ async fn run() -> Result<(), &'static str> {
     for (name, task) in [
         ("扫描 worker", worker_task),
         ("媒体探测 worker", probe_worker_task),
+        ("Drive 同步 worker", drive_worker_task),
         ("播放会话 worker", playback_worker_task),
     ] {
         if tokio::time::timeout(Duration::from_secs(5), task)
