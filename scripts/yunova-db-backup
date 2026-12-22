@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  echo "用法：YUNOVA_BACKUP_DIR=/受保护路径 scripts/yunova-db-backup [dump|restore ARCHIVE]" >&2
+  exit 2
+}
+
+mode=${1:-dump}
+: "${YUNOVA_BACKUP_DIR:?必须设置受保护的备份目录}"
+: "${DATABASE_URL:?必须设置 PostgreSQL DATABASE_URL}"
+if [[ "$YUNOVA_BACKUP_DIR" != /* || "$YUNOVA_BACKUP_DIR" == / || "$YUNOVA_BACKUP_DIR" == /tmp* ]]; then
+  echo "备份目录必须是绝对路径且不能是 / 或临时目录" >&2
+  exit 2
+fi
+mkdir -p -- "$YUNOVA_BACKUP_DIR"
+chmod 700 -- "$YUNOVA_BACKUP_DIR"
+
+case "$mode" in
+  dump)
+    archive="$YUNOVA_BACKUP_DIR/yunova-$(date -u +%Y%m%dT%H%M%SZ).dump"
+    umask 077
+    pg_dump --no-password --format=custom --file="$archive" "$DATABASE_URL"
+    chmod 600 -- "$archive"
+    printf '备份完成：%s\n' "$archive"
+    ;;
+  restore)
+    [[ $# -eq 2 ]] || usage
+    archive=$2
+    [[ "$archive" == "$YUNOVA_BACKUP_DIR"/* && -f "$archive" && ! -L "$archive" ]] || { echo "归档必须位于受保护的备份目录且不能是符号链接" >&2; exit 2; }
+    printf '此操作会覆盖 DATABASE_URL 指定数据库中的同名对象并恢复备份。输入 RESTORE-YUNOVA 确认：' >&2
+    IFS= read -r confirmation
+    [[ "$confirmation" == RESTORE-YUNOVA ]] || { echo "已取消恢复" >&2; exit 1; }
+    pg_restore --no-password --clean --if-exists --exit-on-error --dbname="$DATABASE_URL" "$archive"
+    printf '恢复完成。请确认应用已通过 SQLx migration 检查并检查服务状态。\n'
+    ;;
+  *) usage ;;
+esac

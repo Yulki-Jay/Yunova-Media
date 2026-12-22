@@ -71,3 +71,8 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 - TMDB 归属声明/Logo 及商业使用许可要求见 TMDB 官方 FAQ；不得在未完成许可确认时将该 provider 描述为商业部署可直接使用。海报缓存、language/country/genre ID 到产品模型映射、更多 provider/fallback 和人工合并 UI 仍待实现。
 
 - Web 作品详情现可提交 `POST /api/v1/media/items/{id}/metadata/refresh` durable task，支持对已锁定作品显式触发 provider 重匹配；自动 worker 仍尊重锁定值。TMDB provider 仅精确唯一匹配和年份一致时自动应用，并遵守 `YUNOVA_TMDB_READ_ACCESS_TOKEN` 配置边界。
+
+
+### M5 备份恢复研发起步（2026-12-22）
+
+- 新增 `scripts/yunova-db-backup dump|restore`：使用 pg_dump/pg_restore custom archive，限制目录/文件权限，恢复需显式确认；增加 `docs/deployment/backup-restore.md`。尚未进行真实生产或 Docker 命名卷恢复演练，RPO/RTO 不作承诺。

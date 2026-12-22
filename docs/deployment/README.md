@@ -48,6 +48,10 @@ Compose 使用 PostgreSQL 18.7 与 Rust/Debian 镜像的 2026-12-21 manifest dig
 
 当前环境 `docker compose config --quiet` 已通过；Docker daemon socket 权限拒绝，因此未执行镜像拉取、容器启动、arm64 构建或卷恢复测试，不能写成通过。
 
+## 备份与恢复
+
+PostgreSQL custom archive 备份和显式确认恢复入口见 [`backup-restore.md`](backup-restore.md)。备份命令需要受保护的 `YUNOVA_BACKUP_DIR`，恢复前必须核对目标 `DATABASE_URL`；媒体源目录不包含在数据库备份中。数据库归档和 `YUNOVA_CLOUD_CREDENTIAL_KEY` 都应进入部署方控制的加密存储。
+
 ## 健康探针
 
 容器使用 `/usr/local/bin/yunova-server --healthcheck` 通过本机 TCP 请求 ready 端点，不解析任意外部地址，不跟随重定向。部署平台应将 live 与 ready 分开使用；数据库故障时不要让编排器因 live 失败重启服务。
