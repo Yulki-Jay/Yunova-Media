@@ -75,6 +75,11 @@ struct TmdbCast {
 }
 
 async fn process(pool: &PgPool, task: &tasks::Task, worker: &str) -> Result<(), &'static str> {
+    let force_provider = task
+        .payload
+        .get("force_provider")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let item_id = task
         .payload
         .get("item_id")
@@ -98,7 +103,7 @@ async fn process(pool: &PgPool, task: &tasks::Task, worker: &str) -> Result<(), 
     sqlx::query("UPDATE media_items SET normalized_title=CASE WHEN metadata_locked THEN normalized_title ELSE $2 END,release_year=CASE WHEN metadata_locked THEN release_year ELSE COALESCE(release_year,$3) END,metadata_source=CASE WHEN metadata_locked THEN metadata_source ELSE 'filename' END,updated_at=clock_timestamp() WHERE id=$1")
         .bind(item_id).bind(&normalized).bind(year).execute(&mut *tx).await.map_err(|_|"metadata_write_failed")?;
     tx.commit().await.map_err(|_| "metadata_commit_failed")?;
-    if !candidate.metadata_locked {
+    if !candidate.metadata_locked || force_provider {
         if let Some(token) = tmdb_token() {
             if let Some(movie) = fetch_tmdb_match(&candidate.title, year, &token).await? {
                 persist_tmdb(pool, task, worker, &candidate, &movie, &token).await?;
@@ -262,8 +267,14 @@ async fn persist_tmdb(
             .fetch_one(&mut *tx)
             .await
             .map_err(|_| "metadata_read_failed")?;
-    if !current_locked {
-        sqlx::query("UPDATE media_items SET release_year=COALESCE($2,release_year),community_rating=COALESCE($3,community_rating),genres=CASE WHEN cardinality($4::text[])>0 THEN $4 ELSE genres END,actor_names=CASE WHEN cardinality($5::text[])>0 THEN $5 ELSE actor_names END,metadata_source='tmdb',updated_at=clock_timestamp() WHERE id=$1 AND NOT metadata_locked")
+    if !current_locked
+        || task
+            .payload
+            .get("force_provider")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    {
+        sqlx::query("UPDATE media_items SET release_year=COALESCE($2,release_year),community_rating=COALESCE($3,community_rating),genres=CASE WHEN cardinality($4::text[])>0 THEN $4 ELSE genres END,actor_names=CASE WHEN cardinality($5::text[])>0 THEN $5 ELSE actor_names END,metadata_source='tmdb',updated_at=clock_timestamp() WHERE id=$1 AND (NOT metadata_locked OR $6)")
             .bind(candidate.id).bind(release_year).bind(movie.vote_average).bind(&genres).bind(&actors).execute(&mut *tx).await.map_err(|_|"metadata_write_failed")?;
         let alias = movie.original_title.trim();
         if !alias.is_empty() && alias.len() <= 1024 && !alias.chars().any(char::is_control) {

@@ -210,6 +210,10 @@ pub fn routes() -> Router<AppState> {
             get(get_item).put(update_item_metadata),
         )
         .route(
+            "/api/v1/media/items/{id}/metadata/refresh",
+            post(refresh_item_metadata),
+        )
+        .route(
             "/api/v1/media/collections",
             post(create_collection).get(list_collections),
         )
@@ -1112,6 +1116,47 @@ async fn export_collection(
     Query(query): Query<ItemQuery>,
 ) -> Result<Response, AuthError> {
     collection_items(State(state), context, AxumPath(id), Query(query)).await
+}
+
+async fn refresh_item_metadata(
+    State(state): State<AppState>,
+    context: AuthContext,
+    AxumPath(id): AxumPath<Uuid>,
+) -> Result<Response, AuthError> {
+    context.require_admin()?;
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+    let exists: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM media_items WHERE id=$1 AND server_id=$2")
+            .bind(id)
+            .bind(context.server_id)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|_| AuthError::Unavailable)?;
+    if exists.is_none() {
+        return Err(AuthError::Forbidden);
+    }
+    let task = crate::tasks::enqueue_with_executor(
+        &mut *tx,
+        "media.metadata",
+        serde_json::json!({"item_id": id, "force_provider": true}),
+        Some(&format!("media-metadata-refresh:{id}:{}", Uuid::new_v4())),
+        crate::tasks::EnqueueOptions {
+            priority: 20,
+            max_attempts: 4,
+            available_at: None,
+        },
+    )
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    tx.commit().await.map_err(|_| AuthError::Unavailable)?;
+    Ok(response(
+        serde_json::json!({"ItemId":id,"TaskId":task.id,"Status":"queued"}),
+        StatusCode::ACCEPTED,
+    ))
 }
 
 #[derive(Deserialize)]

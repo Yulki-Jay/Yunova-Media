@@ -168,6 +168,7 @@ export function Dashboard({ token, logout }: Props) {
             <button type="submit" disabled={metadataSaving}>{metadataSaving ? "保存中…" : "保存元数据"}</button>
           </form>
           {metadataError && <p className="error" role="alert">{metadataError}</p>}
+          <button type="button" className="ghost" onClick={async () => { setMetadataError(""); try { await api.refreshItemMetadata(token, selectedItemId!); setMetadataError("已排入元数据匹配任务；未找到唯一精确候选时不会自动覆盖现有值。"); } catch (cause) { setMetadataError(cause instanceof ApiError ? cause.message : "无法启动元数据匹配"); } }}>重新匹配 TMDB 元数据</button>
           {playableVersions.length === 0 && <p className="muted">没有可播放的视频版本。</p>}
           <div className="versions">{videoVersions.map(version => <button key={version.Id} className="version" onClick={() => { if (version.Status !== "available") return; setSelectedItemId(null); setSelectedPlayback({ item: { ...selectedItem, VersionId: version.Id, FileKind: version.FileKind, VersionStatus: version.Status, ProbeStatus: version.ProbeStatus }, versionId: version.Id }); }} disabled={version.Status !== "available"}>
             <strong>{version.RelativePath}</strong><span>{formatBytes(version.SizeBytes)} · {version.Status === "missing" ? "源文件缺失" : `探测：${version.ProbeStatus}`}</span><small>{version.Status === "available" ? "播放此版本" : "暂不可播放"}</small>
