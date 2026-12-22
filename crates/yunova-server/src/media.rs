@@ -169,6 +169,7 @@ struct ConnectionRequest {
     kind: String,
     endpoint: Option<String>,
     config: serde_json::Value,
+    credential: Option<String>,
 }
 
 #[derive(Serialize, FromRow)]
@@ -179,6 +180,7 @@ struct ConnectionSummary {
     kind: String,
     endpoint: Option<String>,
     config: serde_json::Value,
+    has_credential: bool,
     status: String,
     last_error_code: Option<String>,
     created_at: OffsetDateTime,
@@ -341,6 +343,13 @@ async fn list_items(
     ))
 }
 
+fn validate_connection_credential(credential: Option<&str>) -> Result<(), AuthError> {
+    if credential.is_some_and(|value| value.len() > 16384 || value.chars().any(char::is_control)) {
+        return Err(AuthError::BadRequest);
+    }
+    Ok(())
+}
+
 fn valid_connection_kind(kind: &str) -> bool {
     matches!(kind, "webdav" | "google_drive" | "strm")
 }
@@ -361,14 +370,16 @@ async fn create_connection(
     {
         return Err(AuthError::BadRequest);
     }
+    validate_connection_credential(body.credential.as_deref())?;
     let connection: ConnectionSummary = sqlx::query_as(
-        "INSERT INTO media_source_connections(id,server_id,name,kind,endpoint,config) VALUES($1,$2,$3,$4,$5,$6) RETURNING id,name,kind,endpoint,config,status,last_error_code,created_at,updated_at",
+        "INSERT INTO media_source_connections(id,server_id,name,kind,endpoint,credential_ciphertext,config) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,name,kind,endpoint,config,(credential_ciphertext IS NOT NULL) AS has_credential,status,last_error_code,created_at,updated_at",
     )
     .bind(Uuid::new_v4())
     .bind(context.server_id)
     .bind(body.name.trim())
     .bind(body.kind)
     .bind(body.endpoint)
+    .bind(body.credential)
     .bind(body.config)
     .fetch_one(&state.pool)
     .await
@@ -382,7 +393,7 @@ async fn list_connections(
 ) -> Result<Response, AuthError> {
     context.require_admin()?;
     let connections: Vec<ConnectionSummary> = sqlx::query_as(
-        "SELECT id,name,kind,endpoint,config,status,last_error_code,created_at,updated_at FROM media_source_connections WHERE server_id=$1 ORDER BY name,id",
+        "SELECT id,name,kind,endpoint,config,(credential_ciphertext IS NOT NULL) AS has_credential,status,last_error_code,created_at,updated_at FROM media_source_connections WHERE server_id=$1 ORDER BY name,id",
     )
     .bind(context.server_id)
     .fetch_all(&state.pool)
