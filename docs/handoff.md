@@ -29,3 +29,8 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 - 作品卡片打开 `/api/v1/media/items/{id}` 详情，按实际 `media_versions` 提供 source-relative video 版本、大小、probe status 和 missing 状态；只有 available 视频可启播。subtitle 文件独立索引，尚未自动关联 item，因此当前详情不擅自显示字幕版本/声称可切字幕。
 - 播放进度请求串行化以保持 sequence 有序；显式关闭发送 terminal `stopped` check-in 并等待结果，失败时 stop endpoint 兜底；会话创建 race 在卸载后会停止迟到会话。浏览器起播、真实 seek 和字幕仍未验证。
 - 验证：`npm --workspace apps/web test` 6/6、严格 TypeScript/Vite build 通过；`project_docs.py --check --base origin/main` 通过。
+
+### M3 开发起步（2026-12-22）
+
+- 已在 `media` 模块增加自研动态集合持久模型和 API：管理员创建/列出集合，按认证用户返回集合条目；定义 JSONB 预留年份、评分、未看完、标题排除等规则，当前可执行规则为 `unwatchedOnly` 与 `excludeTitle`，未声明尚未存在的元数据列。
+- 这是 M3 的研发起步，不是 M3 完成；Google Drive/WebDAV/STRM、动态分类完整规则、跨源聚合、自动刮削和权限矩阵仍待实现。

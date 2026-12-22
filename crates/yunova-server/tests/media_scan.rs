@@ -209,6 +209,35 @@ async fn local_scan_is_incremental_and_does_not_follow_symlinks() {
         unlinked_subtitles, 1,
         "subtitle is indexed but not guessed onto a movie item"
     );
+    let (collection_status, collection) = http(&app, "POST", "/api/v1/media/collections", &token, Some(serde_json::json!({"Name":"未看电影","Definition":{"unwatchedOnly":true,"excludeTitle":"排除"}}))).await;
+    assert_eq!(
+        collection_status,
+        axum::http::StatusCode::CREATED,
+        "{collection}"
+    );
+    let collection_id = collection["Id"].as_str().unwrap();
+    let (items_status, collection_items) = http(
+        &app,
+        "GET",
+        &format!("/api/v1/media/collections/{collection_id}/items?Limit=10"),
+        &token,
+        None,
+    )
+    .await;
+    assert_eq!(
+        items_status,
+        axum::http::StatusCode::OK,
+        "{collection_items}"
+    );
+    assert_eq!(collection_items.as_array().unwrap().len(), 1);
+    let (collections_status, collections) =
+        http(&app, "GET", "/api/v1/media/collections", &token, None).await;
+    assert_eq!(
+        collections_status,
+        axum::http::StatusCode::OK,
+        "{collections}"
+    );
+    assert_eq!(collections.as_array().unwrap().len(), 1);
     let probe_queued: i64 = sqlx::query_scalar("SELECT count(*) FROM task_queue WHERE kind='media.probe' AND status IN ('queued','running')")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(
