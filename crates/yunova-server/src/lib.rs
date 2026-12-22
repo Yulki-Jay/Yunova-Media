@@ -1,4 +1,5 @@
 pub mod auth;
+pub mod cloud;
 pub mod config;
 pub mod db;
 pub mod emby;
@@ -36,6 +37,7 @@ struct Health {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .merge(emby::routes())
+        .merge(cloud::routes())
         .merge(media::routes())
         .merge(playback::routes())
         .route("/api/v1/health/live", get(live))

@@ -37,4 +37,4 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 
 ### M3 云端连接管理起步（2026-12-22）
 
-- 新增 `media_source_connections` forward-only schema 和 `/api/v1/media/connections` 管理 API，支持安全登记 `webdav`、`google_drive`、`strm` 三类连接配置、状态和受限 endpoint/config 字段；敏感 credential 不下发、不放入 URL，实际远端扫描/读取适配器仍待实现。
+- 新增 `media_source_connections` forward-only schema 和 `/api/v1/media/connections` 管理 API，支持安全登记 `webdav`、`google_drive`、`strm` 三类连接配置、状态和受限 endpoint/config 字段；敏感 credential 不下发、不放入 URL，WebDAV PROPFIND probe/list entries adapter 已开始实现；Google Drive OAuth/增量 token、远端媒体写入索引、Range 代理和 STRM 远端读取仍待实现。
