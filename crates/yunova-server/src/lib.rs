@@ -10,7 +10,8 @@ pub mod probe_media;
 pub mod tasks;
 pub mod worker;
 
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
@@ -25,6 +26,14 @@ use sqlx::PgPool;
 pub struct AppState {
     pub pool: PgPool,
     pub health_timeout: Duration,
+    pub metrics: Arc<Metrics>,
+}
+
+#[derive(Default)]
+pub struct Metrics {
+    pub requests_total: AtomicU64,
+    pub requests_failed: AtomicU64,
+    pub bytes_streamed: AtomicU64,
 }
 
 #[derive(Serialize)]
@@ -42,7 +51,11 @@ pub fn router(state: AppState) -> Router {
         .merge(playback::routes())
         .route("/api/v1/health/live", get(live))
         .route("/api/v1/health/ready", get(ready))
+        .route("/api/v1/metrics", get(metrics_endpoint))
         .with_state(state)
+        .layer(tower_http::trace::TraceLayer::new_for_http().make_span_with(|request: &axum::http::Request<_>| {
+            tracing::info_span!("http_request", method = %request.method(), path = %request.uri().path())
+        }))
 }
 
 fn response(status: &'static str, code: StatusCode) -> impl axum::response::IntoResponse {
@@ -72,4 +85,18 @@ async fn ready(State(state): State<AppState>) -> impl axum::response::IntoRespon
         // 不输出数据库错误、地址或凭据；健康探针是公开接口。
         response("not_ready", StatusCode::SERVICE_UNAVAILABLE)
     }
+}
+
+async fn metrics_endpoint(State(state): State<AppState>) -> impl axum::response::IntoResponse {
+    let body = format!(
+        "# TYPE yunova_requests_total counter\nyunova_requests_total {}\n# TYPE yunova_requests_failed counter\nyunova_requests_failed {}\n# TYPE yunova_stream_bytes_total counter\nyunova_stream_bytes_total {}\n",
+        state.metrics.requests_total.load(Ordering::Relaxed),
+        state.metrics.requests_failed.load(Ordering::Relaxed),
+        state.metrics.bytes_streamed.load(Ordering::Relaxed)
+    );
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
+        body,
+    )
 }

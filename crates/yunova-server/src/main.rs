@@ -1,6 +1,6 @@
 mod probe;
 
-use std::{io::Read, process::ExitCode, time::Duration};
+use std::{io::Read, process::ExitCode, sync::Arc, time::Duration};
 
 use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
@@ -75,6 +75,7 @@ async fn run() -> Result<(), &'static str> {
     let app = router(AppState {
         pool: pool.clone(),
         health_timeout: config.health_timeout,
+        metrics: Arc::new(yunova_server::Metrics::default()),
     });
     tracing::info!(%address, "HTTP 服务已启动");
     let (worker_stop_tx, worker_stop_rx) = watch::channel(false);

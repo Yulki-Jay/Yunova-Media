@@ -43,3 +43,8 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 ### M1 字幕关联增量（2026-12-22）
 
 - 本地扫描对同目录且基础文件名一致的 `srt/ass/ssa/vtt` 外挂字幕保守关联到视频 item；不满足明确规则时保持 `item_id` 为空，避免模糊匹配泄露/错配。
+
+
+### M5 观测基础增量（2026-12-22）
+
+- 服务端 AppState 增加低基数 Prometheus 文本端点 `/api/v1/metrics`，提供请求、失败和流量计数骨架；HTTP router 接入结构化 tracing span（method/path），未引入用户、片名等高基数标签。
