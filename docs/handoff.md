@@ -38,3 +38,8 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 ### M3 云端连接管理起步（2026-12-22）
 
 - 新增 `media_source_connections` forward-only schema 和 `/api/v1/media/connections` 管理 API，支持安全登记 `webdav`、`google_drive`、`strm` 三类连接配置、状态和受限 endpoint/config 字段；敏感 credential 不下发、不放入 URL，WebDAV 已增加连接挂载、持久 `media.scan` 远端目录递归、`media_versions` 写入/missing 维护，以及播放授权后的 Range 流式转发；PROPFIND 使用 quick-xml Reader、拒绝 DTD、限制 1 MiB 响应/1000 条目/64 层目录，并校验 href 不跨源。WebDAV credential 已改为 XChaCha20-Poly1305 密文存储，部署需提供 `YUNOVA_CLOUD_CREDENTIAL_KEY`；Google Drive 文件写入媒体索引和自动刮削仍待实现。
+
+
+### M1 字幕关联增量（2026-12-22）
+
+- 本地扫描对同目录且基础文件名一致的 `srt/ass/ssa/vtt` 外挂字幕保守关联到视频 item；不满足明确规则时保持 `item_id` 为空，避免模糊匹配泄露/错配。

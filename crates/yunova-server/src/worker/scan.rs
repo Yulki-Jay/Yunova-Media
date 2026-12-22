@@ -913,7 +913,30 @@ async fn persist(
                 Some(id)
             }
         } else {
-            old.get(&file.relative_path).and_then(|v| v.0)
+            let subtitle_base = file
+                .relative_path
+                .rsplit_once('.')
+                .map(|(stem, _)| stem)
+                .unwrap_or(&file.relative_path);
+            walked
+                .files
+                .iter()
+                .filter(|candidate| candidate.file_kind == "video")
+                .find_map(|candidate| {
+                    let video_base = candidate
+                        .relative_path
+                        .rsplit_once('.')
+                        .map(|(stem, _)| stem)
+                        .unwrap_or(&candidate.relative_path);
+                    if subtitle_base == video_base
+                        || subtitle_base.starts_with(&format!("{video_base}."))
+                    {
+                        old.get(&candidate.relative_path).and_then(|value| value.0)
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| old.get(&file.relative_path).and_then(|value| value.0))
         };
         if old
             .get(&file.relative_path)
