@@ -48,6 +48,10 @@ pub fn routes() -> Router<AppState> {
             get(probe_connection),
         )
         .route("/api/v1/media/connections/{id}/entries", get(list_entries))
+        .route(
+            "/api/v1/media/connections/{id}/media/{*tail}",
+            get(proxy_media),
+        )
 }
 
 async fn connection(
@@ -185,6 +189,61 @@ async fn probe_connection(
             Ok((StatusCode::OK, Json(json!({"ConnectionId": id, "Kind": connection.kind, "Status":"error", "ErrorCode":code}))).into_response())
         }
     }
+}
+
+async fn proxy_media(
+    State(state): State<AppState>,
+    context: AuthContext,
+    Path((id, tail)): Path<(Uuid, String)>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, AuthError> {
+    context.require_user(context.user_id)?;
+    let connection = connection(&state.pool, &context, id).await?;
+    if connection.kind != "webdav" {
+        return Err(AuthError::BadRequest);
+    }
+    let endpoint = validate_endpoint(&connection)?;
+    let mut url = reqwest::Url::parse(endpoint).map_err(|_| AuthError::BadRequest)?;
+    url.set_path(&format!(
+        "{}/{}",
+        url.path().trim_end_matches('/'),
+        tail.trim_start_matches('/')
+    ));
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|_| AuthError::Unavailable)?;
+    let mut request = client.get(url);
+    if let Some(range) = headers
+        .get(axum::http::header::RANGE)
+        .and_then(|value| value.to_str().ok())
+    {
+        request = request.header(reqwest::header::RANGE, range);
+    }
+    let response = request.send().await.map_err(|_| AuthError::Unavailable)?;
+    let status = response.status();
+    if !status.is_success() && status != reqwest::StatusCode::PARTIAL_CONTENT {
+        return Err(AuthError::Unavailable);
+    }
+    let content_type = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_owned();
+    let body = response.bytes().await.map_err(|_| AuthError::Unavailable)?;
+    if body.len() > 64 * 1024 * 1024 {
+        return Err(AuthError::Unavailable);
+    }
+    let mut output = Response::new(body.into());
+    *output.status_mut() = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    output.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        content_type
+            .parse()
+            .unwrap_or_else(|_| "application/octet-stream".parse().unwrap()),
+    );
+    Ok(output)
 }
 
 async fn list_entries(
