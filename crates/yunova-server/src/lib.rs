@@ -52,10 +52,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/v1/health/live", get(live))
         .route("/api/v1/health/ready", get(ready))
         .route("/api/v1/metrics", get(metrics_endpoint))
-        .with_state(state)
+        .with_state(state.clone())
         .layer(tower_http::trace::TraceLayer::new_for_http().make_span_with(|request: &axum::http::Request<_>| {
             tracing::info_span!("http_request", method = %request.method(), path = %request.uri().path())
-        }))
+        }).on_request(|_request: &axum::http::Request<_>, _span: &tracing::Span| {}))
 }
 
 fn response(status: &'static str, code: StatusCode) -> impl axum::response::IntoResponse {
