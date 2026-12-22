@@ -63,3 +63,9 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 ### M3 元数据纠错 UI 增量（2026-12-22）
 
 - Web 作品详情新增管理员元数据纠错入口，可修改标题、年份、评分、类型、演员并锁定；后端 PUT 校验边界并写 `metadata_source=user`，锁定字段阻止 metadata worker 自动覆盖。
+
+
+### M3 TMDB 元数据 provider 起步（2026-12-22）
+
+- `media.metadata` worker 在设置 `YUNOVA_TMDB_READ_ACCESS_TOKEN` 时调用 TMDB movie search 和 credits；仅对规范化标题完全相同且唯一、release year 一致的候选写入评分/年份/演员/原名 alias；无 API token 时保留本地 filename metadata 流程，`metadata_locked` 记录跳过 provider 写入。
+- TMDB 归属声明/Logo 及商业使用许可要求见 TMDB 官方 FAQ；不得在未完成许可确认时将该 provider 描述为商业部署可直接使用。海报缓存、language/country/genre ID 到产品模型映射、更多 provider/fallback 和人工合并 UI 仍待实现。
