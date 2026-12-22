@@ -16,5 +16,5 @@
     "noEmit": true,
     "jsx": "react-jsx"
   },
-  "include": ["src", "tests/api.test.ts"]
+  "include": ["src", "tests/api.test.ts", "tests/Dashboard.test.tsx"]
 }
