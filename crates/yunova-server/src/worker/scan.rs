@@ -804,18 +804,13 @@ fn sanitize_strm_reference(value: &str) -> Option<String> {
     if value.is_empty() || value.len() > 8192 || value.chars().any(char::is_control) {
         return None;
     }
-    if let Some((scheme, rest)) = value.split_once("://") {
-        if scheme.is_empty()
-            || !scheme
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-        {
-            return None;
-        }
-        let authority = rest.split('/').next().unwrap_or_default();
-        if authority.contains('@') {
-            return None;
-        }
+    let url = reqwest::Url::parse(value).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.username() != ""
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
     }
     Some(value.to_owned())
 }

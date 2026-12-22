@@ -338,6 +338,95 @@ async fn stream_from_user_auth(
     find_version(pool, &context, version_id).await
 }
 
+async fn stream_remote_reference(
+    reference: &str,
+    method: Method,
+    headers: &HeaderMap,
+) -> Result<Response, AuthError> {
+    let url = reqwest::Url::parse(reference).map_err(|_| AuthError::Forbidden)?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.username() != ""
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(AuthError::Forbidden);
+    }
+    let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(false)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|_| AuthError::Unavailable)?;
+    let mut request = if method == Method::HEAD {
+        client.head(url)
+    } else {
+        client.get(url)
+    };
+    if let Some(range) = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+    {
+        request = request.header(reqwest::header::RANGE, range);
+    }
+    let upstream = request.send().await.map_err(|_| AuthError::Unavailable)?;
+    if !upstream.status().is_success() && upstream.status() != reqwest::StatusCode::PARTIAL_CONTENT
+    {
+        return Err(AuthError::Unavailable);
+    }
+    let status =
+        StatusCode::from_u16(upstream.status().as_u16()).map_err(|_| AuthError::Unavailable)?;
+    let content_type = upstream
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_owned();
+    let content_range = upstream
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let content_length = upstream
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let body =
+        if method == Method::HEAD {
+            Body::empty()
+        } else {
+            Body::from_stream(upstream.bytes_stream().map(|result| {
+                result.map_err(|_| std::io::Error::other("remote STRM stream failed"))
+            }))
+        };
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&content_type)
+            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+    );
+    response
+        .headers_mut()
+        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Some(value) = content_range
+        .as_deref()
+        .and_then(|value| HeaderValue::from_str(value).ok())
+    {
+        response.headers_mut().insert(header::CONTENT_RANGE, value);
+    }
+    if let Some(value) = content_length
+        .as_deref()
+        .and_then(|value| HeaderValue::from_str(value).ok())
+    {
+        response.headers_mut().insert(header::CONTENT_LENGTH, value);
+    }
+    Ok(response)
+}
+
 async fn stream_version(
     State(state): State<AppState>,
     AxumPath(version_id): AxumPath<Uuid>,
@@ -350,14 +439,10 @@ async fn stream_version(
     } else {
         stream_from_user_auth(&state.pool, version_id, &headers, query.api_key.as_deref()).await?
     };
-    if version.reference_uri.is_some() {
-        let reference = version
-            .reference_uri
-            .as_deref()
-            .ok_or(AuthError::Forbidden)?;
-        let suffix = reference
-            .strip_prefix("yunova-remote://")
-            .ok_or(AuthError::Forbidden)?;
+    if let Some(reference) = version.reference_uri.as_deref() {
+        let Some(suffix) = reference.strip_prefix("yunova-remote://") else {
+            return stream_remote_reference(reference, method, &headers).await;
+        };
         let connection_id = suffix
             .split('/')
             .next()
