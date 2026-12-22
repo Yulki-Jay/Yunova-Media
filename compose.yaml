@@ -13,6 +13,18 @@ services:
       timeout: 3s
       retries: 10
     restart: unless-stopped
+  backup:
+    image: postgres:18.7-bookworm@sha256:d010eedf02d9fddccef1645e12d6ea4154b2b412606e130bc2149740613fcbc0
+    profiles: ["backup"]
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ["umask 077; archive=/backups/yunova-$$(date -u +%Y%m%dT%H%M%SZ).dump; partial=\"$$archive.partial\"; trap 'rm -f -- \"$$partial\"' EXIT; test ! -e \"$$archive\"; pg_dump --no-password --format=custom --file=\"$$partial\" \"$$DATABASE_URL\"; chmod 600 \"$$partial\"; mv -- \"$$partial\" \"$$archive\"; trap - EXIT"]
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?设置与数据库密码匹配且正确 URL 编码的 PostgreSQL URL}
+    volumes:
+      - ${YUNOVA_BACKUP_DIR:?设置受保护的数据库备份目录}:/backups
+    depends_on:
+      db:
+        condition: service_healthy
   server:
     build: .
     environment:

@@ -6,6 +6,8 @@ M5 交付的命令入口是仓库中的 `scripts/yunova-db-backup`。该脚本�
 export DATABASE_URL='postgresql://yunova:...@127.0.0.1:5432/yunova?sslmode=disable'
 export YUNOVA_BACKUP_DIR='/var/backups/yunova'
 scripts/yunova-db-backup dump
+# 也可用 Compose 一次性 profile 执行备份（需配置 YUNOVA_BACKUP_DIR）
+docker compose --profile backup run --rm backup
 scripts/yunova-db-backup restore /var/backups/yunova/yunova-YYYYMMDDTHHMMSSZ.dump
 ```
 

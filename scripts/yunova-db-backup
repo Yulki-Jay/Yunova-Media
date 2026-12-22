@@ -19,9 +19,14 @@ chmod 700 -- "$YUNOVA_BACKUP_DIR"
 case "$mode" in
   dump)
     archive="$YUNOVA_BACKUP_DIR/yunova-$(date -u +%Y%m%dT%H%M%SZ).dump"
+    [[ ! -e "$archive" ]] || { echo "目标归档已存在，拒绝覆盖" >&2; exit 2; }
+    partial="$archive.partial"
     umask 077
-    pg_dump --no-password --format=custom --file="$archive" "$DATABASE_URL"
-    chmod 600 -- "$archive"
+    trap 'rm -f -- "$partial"' EXIT
+    pg_dump --no-password --format=custom --file="$partial" "$DATABASE_URL"
+    chmod 600 -- "$partial"
+    mv -- "$partial" "$archive"
+    trap - EXIT
     printf '备份完成：%s\n' "$archive"
     ;;
   restore)

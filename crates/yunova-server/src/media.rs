@@ -220,6 +220,12 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/media/items/{id}/metadata/refresh",
             post(refresh_item_metadata),
         )
+        .route("/api/v1/media/items/{id}/merge", post(merge_items))
+        .route("/api/v1/media/items/{id}/merge", post(merge_items))
+        .route(
+            "/api/v1/media/items/{id}/artwork/{kind}",
+            get(get_item_artwork),
+        )
         .route(
             "/api/v1/media/collections",
             post(create_collection).get(list_collections),
@@ -1253,14 +1259,142 @@ async fn update_item_metadata(
     get_item(State(state), context, AxumPath(id)).await
 }
 
-fn artwork_url(path: Option<&str>, width: &str) -> Option<String> {
-    let path = path?;
-    if !valid_provider_image_path(path)
-        || !matches!(width, "w154" | "w342" | "w500" | "w780" | "original")
-    {
-        return None;
+fn artwork_url(item_id: Uuid, kind: &str) -> String {
+    format!("/api/v1/media/items/{item_id}/artwork/{kind}")
+}
+
+async fn get_item_artwork(
+    State(state): State<AppState>,
+    context: AuthContext,
+    AxumPath((id, kind)): AxumPath<(Uuid, String)>,
+) -> Result<Response, AuthError> {
+    let path: Option<String> = match kind.as_str() {
+        "poster" => {
+            sqlx::query_scalar("SELECT poster_path FROM media_items WHERE id=$1 AND server_id=$2")
+                .bind(id)
+                .bind(context.server_id)
+                .fetch_optional(&state.pool)
+                .await
+                .map_err(|_| AuthError::Unavailable)?
+                .flatten()
+        }
+        "backdrop" => {
+            sqlx::query_scalar("SELECT backdrop_path FROM media_items WHERE id=$1 AND server_id=$2")
+                .bind(id)
+                .bind(context.server_id)
+                .fetch_optional(&state.pool)
+                .await
+                .map_err(|_| AuthError::Unavailable)?
+                .flatten()
+        }
+        _ => return Err(AuthError::BadRequest),
+    };
+    let path = path.ok_or(AuthError::Forbidden)?;
+    if !valid_provider_image_path(&path) {
+        return Err(AuthError::Forbidden);
     }
-    Some(format!("https://image.tmdb.org/t/p/{width}{path}"))
+    let width = if kind == "poster" { "w342" } else { "w780" };
+    let url = reqwest::Url::parse(&format!("https://image.tmdb.org/t/p/{width}{path}"))
+        .map_err(|_| AuthError::BadRequest)?;
+    let request = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| AuthError::Unavailable)?
+        .get(url);
+    let upstream = request.send().await.map_err(|_| AuthError::Unavailable)?;
+    if !upstream.status().is_success() {
+        return Err(AuthError::Unavailable);
+    }
+    let content_type = upstream
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_owned();
+    if !content_type.starts_with("image/") {
+        return Err(AuthError::Unavailable);
+    }
+    let body = upstream.bytes().await.map_err(|_| AuthError::Unavailable)?;
+    if body.len() > 8 * 1024 * 1024 {
+        return Err(AuthError::Unavailable);
+    }
+    let mut response = Response::new(body.into());
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        content_type
+            .parse()
+            .unwrap_or_else(|_| "application/octet-stream".parse().unwrap()),
+    );
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        "public, max-age=86400".parse().unwrap(),
+    );
+    Ok(response)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct MergeItemsRequest {
+    candidate_id: Uuid,
+}
+
+async fn merge_items(
+    State(state): State<AppState>,
+    context: AuthContext,
+    AxumPath(id): AxumPath<Uuid>,
+    Json(body): Json<MergeItemsRequest>,
+) -> Result<Response, AuthError> {
+    context.require_admin()?;
+    if id == body.candidate_id {
+        return Err(AuthError::BadRequest);
+    }
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+    let rows:Vec<(Uuid,String,bool)>=sqlx::query_as("SELECT id,normalized_title,metadata_locked FROM media_items WHERE server_id=$1 AND id IN ($2,$3) ORDER BY id FOR UPDATE")
+        .bind(context.server_id).bind(id).bind(body.candidate_id).fetch_all(&mut *tx).await.map_err(|_|AuthError::Unavailable)?;
+    if rows.len() != 2 {
+        return Err(AuthError::Forbidden);
+    }
+    if rows.iter().any(|row| row.2) {
+        return Err(AuthError::Forbidden);
+    }
+    let primary = rows
+        .iter()
+        .find(|row| row.0 == id)
+        .ok_or(AuthError::Forbidden)?;
+    let candidate = rows
+        .iter()
+        .find(|row| row.0 == body.candidate_id)
+        .ok_or(AuthError::Forbidden)?;
+    if primary.1 != candidate.1 || primary.1.is_empty() {
+        return Err(AuthError::BadRequest);
+    }
+    sqlx::query("UPDATE playback_sessions SET item_id=$1 WHERE server_id=$3 AND item_id=$2 AND state IN ('playing','paused')")
+        .bind(id).bind(body.candidate_id).bind(context.server_id).execute(&mut *tx).await.map_err(|_|AuthError::Unavailable)?;
+    sqlx::query("UPDATE playback_progress AS target SET position_ms=source.position_ms,duration_ms=source.duration_ms,version_id=source.version_id,sequence=GREATEST(target.sequence,source.sequence),completed=target.completed OR source.completed,session_order=GREATEST(target.session_order,source.session_order),updated_at=clock_timestamp() FROM playback_progress AS source WHERE source.server_id=$1 AND source.item_id=$3 AND target.server_id=$1 AND target.user_id=source.user_id AND target.item_id=$2")
+        .bind(context.server_id).bind(id).bind(body.candidate_id).execute(&mut *tx).await.map_err(|_|AuthError::Unavailable)?;
+    sqlx::query("INSERT INTO playback_progress(server_id,user_id,item_id,version_id,position_ms,duration_ms,sequence,completed,session_order) SELECT server_id,user_id,$2,version_id,position_ms,duration_ms,sequence,completed,session_order FROM playback_progress source WHERE source.server_id=$1 AND source.item_id=$3 AND NOT EXISTS (SELECT 1 FROM playback_progress target WHERE target.server_id=source.server_id AND target.user_id=source.user_id AND target.item_id=$2) ON CONFLICT(server_id,user_id,item_id) DO NOTHING")
+        .bind(context.server_id).bind(id).bind(body.candidate_id).execute(&mut *tx).await.map_err(|_|AuthError::Unavailable)?;
+    sqlx::query("UPDATE user_item_data SET item_id=$1 WHERE server_id=$3 AND item_id=$2 AND NOT EXISTS (SELECT 1 FROM user_item_data target WHERE target.server_id=$3 AND target.user_id=user_item_data.user_id AND target.item_id=$1)")
+        .bind(id).bind(body.candidate_id).bind(context.server_id).execute(&mut *tx).await.map_err(|_|AuthError::Unavailable)?;
+    sqlx::query("UPDATE media_versions SET item_id=$1,updated_at=clock_timestamp() WHERE item_id=$2 AND source_id IN (SELECT id FROM media_sources WHERE server_id=$3)")
+        .bind(id).bind(body.candidate_id).bind(context.server_id).execute(&mut *tx).await.map_err(|_|AuthError::Unavailable)?;
+    sqlx::query("DELETE FROM media_item_aliases WHERE server_id=$1 AND item_id=$3 AND normalized_alias NOT IN (SELECT normalized_alias FROM media_item_aliases WHERE server_id=$1 AND item_id=$2)")
+        .bind(context.server_id).bind(id).bind(body.candidate_id).execute(&mut *tx).await.map_err(|_|AuthError::Unavailable)?;
+    sqlx::query("UPDATE media_item_aliases SET item_id=$1 WHERE server_id=$2 AND item_id=$3 AND NOT EXISTS (SELECT 1 FROM media_item_aliases target WHERE target.server_id=$2 AND target.item_id=$1 AND target.normalized_alias=media_item_aliases.normalized_alias)")
+        .bind(id).bind(context.server_id).bind(body.candidate_id).execute(&mut *tx).await.map_err(|_|AuthError::Unavailable)?;
+    sqlx::query("DELETE FROM media_items WHERE id=$1 AND server_id=$2")
+        .bind(body.candidate_id)
+        .bind(context.server_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+    tx.commit().await.map_err(|_| AuthError::Unavailable)?;
+    get_item(State(state), context, AxumPath(id)).await
 }
 
 async fn get_item(
@@ -1270,8 +1404,16 @@ async fn get_item(
 ) -> Result<Response, AuthError> {
     let mut item: ItemInfo = sqlx::query_as("SELECT id,title,media_type,created_at,updated_at,release_year,community_rating,hdr,normalized_title,metadata_locked,genres,actor_names,tmdb_id,original_title,overview,poster_path,backdrop_path,NULL::text AS poster_url,NULL::text AS backdrop_url FROM media_items WHERE id=$1 AND server_id=$2")
         .bind(id).bind(context.server_id).fetch_optional(&state.pool).await.map_err(|_| AuthError::Unavailable)?.ok_or(AuthError::Forbidden)?;
-    item.poster_url = artwork_url(item.poster_path.as_deref(), "w342");
-    item.backdrop_url = artwork_url(item.backdrop_path.as_deref(), "w780");
+    item.poster_url = item
+        .poster_path
+        .as_ref()
+        .filter(|path| valid_provider_image_path(path))
+        .map(|_| artwork_url(item.id, "poster"));
+    item.backdrop_url = item
+        .backdrop_path
+        .as_ref()
+        .filter(|path| valid_provider_image_path(path))
+        .map(|_| artwork_url(item.id, "backdrop"));
     let versions: Vec<VersionSummary> = sqlx::query_as("SELECT v.id,v.item_id,v.source_id,v.relative_path,v.file_kind,v.size_bytes,v.mtime_ns,v.status,v.probe_status,(v.reference_uri IS NOT NULL) AS is_reference,v.created_at,v.updated_at FROM media_versions v JOIN media_sources s ON s.id=v.source_id WHERE v.item_id=$1 AND s.server_id=$2 ORDER BY v.status,v.id")
         .bind(id).bind(context.server_id).fetch_all(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
     Ok(response(ItemDetail { item, versions }, StatusCode::OK))

@@ -50,7 +50,7 @@ Compose 使用 PostgreSQL 18.7 与 Rust/Debian 镜像的 2026-12-21 manifest dig
 
 ## 备份与恢复
 
-PostgreSQL custom archive 备份和显式确认恢复入口见 [`backup-restore.md`](backup-restore.md)。备份命令需要受保护的 `YUNOVA_BACKUP_DIR`，恢复前必须核对目标 `DATABASE_URL`；媒体源目录不包含在数据库备份中。数据库归档和 `YUNOVA_CLOUD_CREDENTIAL_KEY` 都应进入部署方控制的加密存储。
+PostgreSQL custom archive 备份和显式确认恢复入口见 [`backup-restore.md`](backup-restore.md)；Compose 提供 `backup` profile，可通过 `docker compose --profile backup run --rm backup` 运行一次性 `pg_dump`。备份命令需要受保护的 `YUNOVA_BACKUP_DIR`，恢复前必须核对目标 `DATABASE_URL`；媒体源目录不包含在数据库备份中。数据库归档和 `YUNOVA_CLOUD_CREDENTIAL_KEY` 都应进入部署方控制的加密存储。
 
 ## 健康探针
 
