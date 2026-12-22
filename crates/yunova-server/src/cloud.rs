@@ -602,7 +602,7 @@ async fn sync_drive(
     let Some(final_cursor) = final_cursor else {
         return Err(AuthError::RateLimited);
     };
-    let files_seen = changes.len();
+    let mut files_seen = changes.len();
     if is_initial_sync {
         let mut full_files = Vec::<DriveIndexFile>::new();
         let mut files_cursor = None::<String>;
@@ -641,6 +641,7 @@ async fn sync_drive(
         if files_cursor.is_some() {
             return Err(AuthError::RateLimited);
         }
+        files_seen = full_files.len();
         changes = full_files;
     }
     let source_id: Uuid = sqlx::query_scalar("INSERT INTO media_sources(id,server_id,root_path,canonical_root,connection_id,status) VALUES($1,$2,$3,$3,$4,'online') ON CONFLICT(server_id,canonical_root) DO UPDATE SET connection_id=EXCLUDED.connection_id,status='online',updated_at=clock_timestamp() RETURNING id")
