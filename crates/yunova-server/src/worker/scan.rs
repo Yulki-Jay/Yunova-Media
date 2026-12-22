@@ -10,10 +10,13 @@ use std::{
     time::{Duration, UNIX_EPOCH},
 };
 
+use base64::Engine as _;
+use quick_xml::{events::Event, reader::Reader};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgPool, Postgres, QueryBuilder};
 use tokio::sync::{Semaphore, watch};
+use tokio_stream::StreamExt;
 use uuid::Uuid;
 
 use crate::{
@@ -33,6 +36,7 @@ struct Source {
     id: Uuid,
     server_id: Uuid,
     canonical_root: String,
+    connection_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone)]
@@ -115,7 +119,7 @@ pub async fn enqueue(
     source_id: Uuid,
 ) -> Result<(Uuid, Uuid), AuthError> {
     let mut tx = pool.begin().await.map_err(|_| AuthError::Unavailable)?;
-    let source:Source=sqlx::query_as("SELECT id,server_id,canonical_root FROM media_sources WHERE id=$1 AND server_id=$2 FOR UPDATE").bind(source_id).bind(server_id).fetch_optional(&mut *tx).await.map_err(|_|AuthError::Unavailable)?.ok_or(AuthError::Forbidden)?;
+    let source:Source=sqlx::query_as("SELECT id,server_id,canonical_root,connection_id FROM media_sources WHERE id=$1 AND server_id=$2 FOR UPDATE").bind(source_id).bind(server_id).fetch_optional(&mut *tx).await.map_err(|_|AuthError::Unavailable)?.ok_or(AuthError::Forbidden)?;
     let generation: i64 = sqlx::query_scalar(
         "SELECT COALESCE(MAX(generation),0)+1 FROM scan_runs WHERE source_id=$1",
     )
@@ -172,19 +176,23 @@ async fn process(
             retryable: true,
             code: "invalid_payload",
         })?;
-    let source: Source =
-        sqlx::query_as("SELECT id,server_id,canonical_root FROM media_sources WHERE id=$1")
-            .bind(source_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|_| WorkerError {
-                retryable: true,
-                code: "source_missing",
-            })?
-            .ok_or(WorkerError {
-                retryable: true,
-                code: "source_missing",
-            })?;
+    let source: Source = sqlx::query_as(
+        "SELECT id,server_id,canonical_root,connection_id FROM media_sources WHERE id=$1",
+    )
+    .bind(source_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| WorkerError {
+        retryable: true,
+        code: "source_missing",
+    })?
+    .ok_or(WorkerError {
+        retryable: true,
+        code: "source_missing",
+    })?;
+    if source.connection_id.is_some() {
+        return process_remote(pool, task, worker, &source, run_id, shutdown).await;
+    }
     let root = verify_root(&source).map_err(|_| WorkerError {
         retryable: true,
         code: "root_offline",
@@ -207,6 +215,457 @@ async fn process(
         }
     };
     persist(pool, task, worker, &source, run_id, root, walked).await
+}
+
+async fn process_remote(
+    pool: &PgPool,
+    task: &Task,
+    worker: &str,
+    source: &Source,
+    run_id: Uuid,
+    mut shutdown: watch::Receiver<bool>,
+) -> Result<(), WorkerError> {
+    let connection_id = source.connection_id.ok_or(WorkerError {
+        retryable: false,
+        code: "connection_missing",
+    })?;
+    let row: Option<(String, Option<String>)> = sqlx::query_as("SELECT endpoint,credential_ciphertext FROM media_source_connections WHERE id=$1 AND server_id=$2 AND kind='webdav'")
+        .bind(connection_id).bind(source.server_id).fetch_optional(pool).await
+        .map_err(|_| WorkerError { retryable: true, code: "connection_read_failed" })?;
+    let Some((endpoint, credential_ciphertext)) = row else {
+        return Err(WorkerError {
+            retryable: true,
+            code: "connection_offline",
+        });
+    };
+    let credential = crate::cloud::decrypt_credential_value(credential_ciphertext.as_deref())
+        .map_err(|_| WorkerError {
+            retryable: true,
+            code: "credential_unavailable",
+        })?;
+    let remote_base = endpoint.trim_end_matches('/').to_owned();
+    let mount_path = source
+        .canonical_root
+        .strip_prefix("webdav://")
+        .and_then(|tail| tail.split_once('/').map(|(_, path)| path))
+        .unwrap_or_default()
+        .trim_matches('/')
+        .to_owned();
+    let mut pending = vec![mount_path.clone()];
+    let mut observations = Vec::new();
+    let http = reqwest::Client::builder()
+        .danger_accept_invalid_certs(false)
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| WorkerError {
+            retryable: true,
+            code: "client_unavailable",
+        })?;
+    let mut pages_seen = std::collections::HashSet::new();
+    while let Some(path) = pending.pop() {
+        if !pages_seen.insert(path.clone()) {
+            continue;
+        }
+        if *shutdown.borrow() {
+            return Err(WorkerError {
+                retryable: false,
+                code: "shutdown",
+            });
+        }
+        if observations.len() >= MAX_FILES || pages_seen.len() >= MAX_FILES {
+            return Err(WorkerError {
+                retryable: true,
+                code: "remote_file_limit",
+            });
+        }
+        let mut url = reqwest::Url::parse(&remote_base).map_err(|_| WorkerError {
+            retryable: false,
+            code: "invalid_endpoint",
+        })?;
+        if !path.is_empty() {
+            url.set_path(&format!(
+                "{}/{}",
+                url.path().trim_end_matches('/'),
+                path.trim_start_matches('/')
+            ));
+        }
+        let mut request = http
+            .request(
+                reqwest::Method::from_bytes(b"PROPFIND").map_err(|_| WorkerError {
+                    retryable: false,
+                    code: "invalid_method",
+                })?,
+                url,
+            )
+            .header("Depth", "1")
+            .header("Content-Length", "0");
+        if let Some(value) = credential.as_deref() {
+            request = request.header(
+                "Authorization",
+                format!(
+                    "Basic {}",
+                    base64::engine::general_purpose::STANDARD.encode(value.as_bytes())
+                ),
+            );
+        }
+        let response = tokio::select! {
+            changed = shutdown.changed() => { let _ = changed; let _ = tasks::release_attempt(pool, task.id, worker, task.attempts).await; return Ok(()); }
+            response = request.send() => response.map_err(|_| WorkerError { retryable: true, code: "remote_unavailable" })?,
+        };
+        if !tasks::renew(pool, task, worker, LEASE)
+            .await
+            .unwrap_or(false)
+        {
+            return Err(WorkerError {
+                retryable: false,
+                code: "lease_lost",
+            });
+        }
+        if !response.status().is_success() && response.status().as_u16() != 207 {
+            return Err(WorkerError {
+                retryable: true,
+                code: "remote_http_error",
+            });
+        }
+        let mut body = Vec::new();
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = tokio::select! {
+            changed = shutdown.changed() => { let _ = changed; let _ = tasks::release_attempt(pool, task.id, worker, task.attempts).await; return Ok(()); }
+            chunk = stream.next() => chunk,
+        } {
+            let chunk = chunk.map_err(|_| WorkerError {
+                retryable: true,
+                code: "remote_body_error",
+            })?;
+            if body.len().saturating_add(chunk.len()) > 1024 * 1024 {
+                return Err(WorkerError {
+                    retryable: true,
+                    code: "remote_body_too_large",
+                });
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let remote_entries = scan_remote_hrefs(&body).map_err(|code| WorkerError {
+            retryable: true,
+            code,
+        })?;
+        if remote_entries.len() >= 1000 {
+            return Err(WorkerError {
+                retryable: true,
+                code: "remote_directory_limit",
+            });
+        }
+        for remote_entry in remote_entries {
+            let href = remote_entry.href;
+            let remote_size = remote_entry.size_bytes;
+            let remote_mtime = remote_entry.mtime_ns;
+            let href_url = reqwest::Url::parse(&href)
+                .or_else(|_| reqwest::Url::parse(&remote_base).and_then(|base| base.join(&href)))
+                .map_err(|_| WorkerError {
+                    retryable: true,
+                    code: "invalid_remote_href",
+                })?;
+            let base_url = reqwest::Url::parse(&remote_base).map_err(|_| WorkerError {
+                retryable: false,
+                code: "invalid_endpoint",
+            })?;
+            if href_url.scheme() != base_url.scheme()
+                || href_url.host_str() != base_url.host_str()
+                || href_url.port_or_known_default() != base_url.port_or_known_default()
+                || href_url.username() != ""
+                || href_url.password().is_some()
+            {
+                return Err(WorkerError {
+                    retryable: true,
+                    code: "remote_href_outside_origin",
+                });
+            }
+            let base_path = base_url.path().trim_end_matches('/');
+            let full_path = href_url.path().trim_end_matches('/');
+            let Some(endpoint_relative) = full_path.strip_prefix(base_path) else {
+                return Err(WorkerError {
+                    retryable: true,
+                    code: "remote_href_outside_mount",
+                });
+            };
+            let endpoint_relative = endpoint_relative.trim_matches('/');
+            let relative = if mount_path.is_empty() {
+                endpoint_relative
+            } else {
+                let Some(relative) = endpoint_relative.strip_prefix(mount_path.trim_matches('/'))
+                else {
+                    return Err(WorkerError {
+                        retryable: true,
+                        code: "remote_href_outside_mount",
+                    });
+                };
+                relative.trim_matches('/')
+            };
+            if relative.is_empty() {
+                continue;
+            }
+            if remote_entry.collection || href.ends_with('/') {
+                let depth = relative.split('/').count();
+                if depth > MAX_DEPTH {
+                    return Err(WorkerError {
+                        retryable: true,
+                        code: "remote_depth_limit",
+                    });
+                }
+                pending.push(endpoint_relative.to_owned());
+                continue;
+            }
+            let name = relative.rsplit('/').next().unwrap_or(relative);
+            let extension = name
+                .rsplit_once('.')
+                .map(|(_, ext)| ext.to_ascii_lowercase());
+            let file_kind = match extension.as_deref() {
+                Some(
+                    "mp4" | "mkv" | "avi" | "mov" | "m4v" | "webm" | "ts" | "m2ts" | "mpg" | "mpeg"
+                    | "flv" | "wmv" | "3gp",
+                ) => "video",
+                Some("srt" | "ass" | "ssa" | "vtt") => "subtitle",
+                _ => continue,
+            };
+            let size_bytes = remote_size;
+            let mtime_ns = remote_mtime;
+            observations.push((
+                relative.to_owned(),
+                file_kind,
+                name.rsplit_once('.')
+                    .map(|(stem, _)| stem)
+                    .unwrap_or(name)
+                    .to_owned(),
+                size_bytes,
+                mtime_ns,
+            ));
+        }
+    }
+    let existing: HashMap<String, (Option<Uuid>, i64, i64)> = sqlx::query_as::<
+        _,
+        (String, Option<Uuid>, i64, i64),
+    >(
+        "SELECT relative_path,item_id,size_bytes,mtime_ns FROM media_versions WHERE source_id=$1",
+    )
+    .bind(source.id)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| WorkerError {
+        retryable: true,
+        code: "media_read_failed",
+    })?
+    .into_iter()
+    .map(|(path, item, size, mtime)| (path, (item, size, mtime)))
+    .collect();
+    let mut changed = 0_i32;
+    let mut seen = std::collections::HashSet::new();
+    for batch in observations.chunks(BATCH_SIZE) {
+        let mut tx = pool.begin().await.map_err(|_| WorkerError {
+            retryable: true,
+            code: "media_write_failed",
+        })?;
+        if !fence(&mut tx, task, worker).await? {
+            return Err(WorkerError {
+                retryable: false,
+                code: "lease_lost",
+            });
+        }
+        for (path, file_kind, title, size, mtime) in batch {
+            seen.insert(path.clone());
+            let item_id = existing
+                .get(path)
+                .and_then(|row| row.0)
+                .or_else(|| (*file_kind == "video").then(|| stable_item_id(source.id, path)));
+            if *file_kind == "video" && existing.get(path).and_then(|row| row.0).is_none() {
+                sqlx::query("INSERT INTO media_items(id,server_id,title,media_type) VALUES($1,$2,$3,'video') ON CONFLICT(id) DO NOTHING")
+                    .bind(item_id).bind(source.server_id).bind(title).execute(&mut *tx).await.map_err(|_|WorkerError{retryable:true,code:"media_write_failed"})?;
+            }
+            let id = Uuid::new_v4();
+            let reference_uri = if *file_kind == "video" {
+                let remote_path = if mount_path.is_empty() {
+                    path.clone()
+                } else {
+                    format!("{mount_path}/{path}")
+                };
+                Some(format!("yunova-remote://{}/{}", connection_id, remote_path))
+            } else {
+                None
+            };
+            sqlx::query("INSERT INTO media_versions(id,item_id,source_id,relative_path,file_kind,size_bytes,mtime_ns,status,probe_status,last_seen_run_id,reference_uri) VALUES($1,$2,$3,$4,$5,$6,$7,'available',CASE WHEN $8::text IS NULL THEN 'pending' ELSE 'unavailable' END,$9,$8) ON CONFLICT(source_id,relative_path) DO UPDATE SET item_id=COALESCE(EXCLUDED.item_id,media_versions.item_id),file_kind=EXCLUDED.file_kind,probe_status=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN CASE WHEN EXCLUDED.reference_uri IS NULL THEN 'pending' ELSE 'unavailable' END ELSE media_versions.probe_status END,probe_json=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.probe_json END,duration_ms=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.duration_ms END,video_codec=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.video_codec END,audio_codec=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.audio_codec END,width=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.width END,height=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.height END,size_bytes=EXCLUDED.size_bytes,mtime_ns=EXCLUDED.mtime_ns,status='available',last_seen_run_id=EXCLUDED.last_seen_run_id,reference_uri=EXCLUDED.reference_uri,updated_at=clock_timestamp()")
+                .bind(id).bind(item_id).bind(source.id).bind(path).bind(file_kind).bind(size).bind(mtime).bind(reference_uri).bind(run_id)
+                .execute(&mut *tx).await.map_err(|_|WorkerError{retryable:true,code:"media_write_failed"})?;
+            if existing
+                .get(path)
+                .is_none_or(|row| row.1 != *size || row.2 != *mtime)
+            {
+                changed += 1;
+            }
+        }
+        tx.commit().await.map_err(|_| WorkerError {
+            retryable: true,
+            code: "media_write_failed",
+        })?;
+    }
+    let mut tx = pool.begin().await.map_err(|_| WorkerError {
+        retryable: true,
+        code: "media_write_failed",
+    })?;
+    if !fence(&mut tx, task, worker).await? {
+        return Err(WorkerError {
+            retryable: false,
+            code: "lease_lost",
+        });
+    }
+    let missing=sqlx::query("UPDATE media_versions SET status='missing',updated_at=clock_timestamp() WHERE source_id=$1 AND last_seen_run_id IS DISTINCT FROM $2 AND status<>'missing'")
+        .bind(source.id).bind(run_id).execute(&mut *tx).await.map_err(|_|WorkerError{retryable:true,code:"media_write_failed"})?.rows_affected() as i32;
+    sqlx::query("UPDATE scan_runs SET status='succeeded',files_seen=$2,files_changed=$3,files_missing=$4,finished_at=clock_timestamp() WHERE id=$1")
+        .bind(run_id).bind(seen.len() as i32).bind(changed).bind(missing).execute(&mut *tx).await.map_err(|_|WorkerError{retryable:true,code:"media_write_failed"})?;
+    sqlx::query(
+        "UPDATE media_sources SET status='online',updated_at=clock_timestamp() WHERE id=$1",
+    )
+    .bind(source.id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|_| WorkerError {
+        retryable: true,
+        code: "media_write_failed",
+    })?;
+    if !tasks::complete_attempt(&mut *tx, task.id, worker, task.attempts)
+        .await
+        .map_err(|_| WorkerError {
+            retryable: false,
+            code: "lease_lost",
+        })?
+    {
+        return Err(WorkerError {
+            retryable: false,
+            code: "lease_lost",
+        });
+    }
+    tx.commit().await.map_err(|_| WorkerError {
+        retryable: true,
+        code: "media_write_failed",
+    })?;
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+struct RemoteObservation {
+    href: String,
+    size_bytes: i64,
+    mtime_ns: i64,
+    collection: bool,
+}
+
+fn scan_remote_hrefs(body: &[u8]) -> Result<Vec<RemoteObservation>, &'static str> {
+    let mut reader = Reader::from_reader(body);
+    reader.config_mut().trim_text(true);
+    reader.config_mut().check_end_names = true;
+    let mut buffer = Vec::new();
+    let mut values = Vec::new();
+    let mut current: Option<RemoteObservation> = None;
+    let mut field: Option<&'static str> = None;
+    let mut response_depth = 0_u32;
+    loop {
+        let event = match reader.read_event_into(&mut buffer) {
+            Ok(event) => event,
+            Err(_) => return Err("remote_xml_invalid"),
+        };
+        match event {
+            Event::Start(tag) => {
+                let local = tag.local_name().as_ref().to_ascii_lowercase();
+                if local == "response" {
+                    response_depth = response_depth.saturating_add(1);
+                    if response_depth == 1 {
+                        current = Some(RemoteObservation {
+                            href: String::new(),
+                            size_bytes: 0,
+                            mtime_ns: 0,
+                            collection: false,
+                        });
+                    }
+                } else if response_depth == 1
+                    && matches!(
+                        local.as_str(),
+                        "href" | "getcontentlength" | "getlastmodified" | "resourcetype"
+                    )
+                {
+                    field = Some(match local.as_str() {
+                        "href" => "href",
+                        "getcontentlength" => "size",
+                        "getlastmodified" => "mtime",
+                        _ => "resource",
+                    });
+                } else if response_depth == 1 && local == "collection" {
+                    if let Some(current) = current.as_mut() {
+                        current.collection = true;
+                    }
+                }
+            }
+            Event::Empty(tag) => {
+                let local = tag.local_name().as_ref().to_ascii_lowercase();
+                if response_depth == 1 && local == "collection" {
+                    if let Some(current) = current.as_mut() {
+                        current.collection = true;
+                    }
+                }
+            }
+            Event::Text(text) => {
+                if let (Some(current), Some(active_field)) = (current.as_mut(), field) {
+                    let value = text
+                        .xml_content(quick_xml::XmlVersion::Implicit1_0)
+                        .into_owned();
+                    match active_field {
+                        "href" => current.href = value,
+                        "size" => {
+                            current.size_bytes = value
+                                .parse()
+                                .ok()
+                                .filter(|size: &i64| *size >= 0)
+                                .unwrap_or(0)
+                        }
+                        "mtime" => {
+                            current.mtime_ns = time::OffsetDateTime::parse(
+                                &value,
+                                &time::format_description::well_known::Rfc2822,
+                            )
+                            .ok()
+                            .map(|date| {
+                                date.unix_timestamp_nanos().clamp(0, i64::MAX as i128) as i64
+                            })
+                            .unwrap_or(0)
+                        }
+                        _ => {}
+                    }
+                    field = None;
+                }
+            }
+            Event::End(tag) => {
+                let local = tag.local_name().as_ref().to_ascii_lowercase();
+                if local == "response" && response_depth == 1 {
+                    if let Some(current) = current.take() {
+                        if !current.href.is_empty() {
+                            values.push(current);
+                        }
+                    }
+                    response_depth = 0;
+                } else if response_depth == 1 {
+                    field = None;
+                }
+            }
+            Event::DocType(_) => return Err("remote_dtd_rejected"),
+            Event::Eof => break,
+            _ => {}
+        }
+        buffer.clear();
+        if values.len() >= 1000 {
+            break;
+        }
+    }
+    if values.is_empty() {
+        return Err("remote_xml_no_responses");
+    }
+    Ok(values)
 }
 
 fn verify_root(source: &Source) -> Result<PathBuf, ()> {
@@ -407,6 +866,8 @@ async fn fail_task(
     if held.is_none() {
         return Ok(());
     }
+    sqlx::query("UPDATE media_sources SET status=CASE WHEN $2='root_offline' OR $2 LIKE 'remote_%' OR $2='connection_offline' THEN 'offline' ELSE status END,updated_at=clock_timestamp() WHERE id=(SELECT source_id FROM scan_runs WHERE id=$1)")
+        .bind(run_id).bind(error_code).execute(&mut *tx).await?;
     sqlx::query(
         "UPDATE scan_runs SET status=$2,error_code=$3,finished_at=clock_timestamp() WHERE id=$1",
     )

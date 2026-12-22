@@ -1,16 +1,21 @@
 //! M3 remote-source adapters. Credentials are never returned to clients.
 use axum::{
     Json, Router,
+    body::Body,
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::get,
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use chacha20poly1305::{KeyInit, XChaCha20Poly1305, aead::Aead};
+use quick_xml::{XmlVersion, events::Event, reader::Reader};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::FromRow;
 use std::time::Duration;
+use tokio_stream::StreamExt;
 use uuid::Uuid;
 
 use crate::{
@@ -25,6 +30,7 @@ const MAX_ENTRIES: usize = 1000;
 struct Connection {
     kind: String,
     endpoint: Option<String>,
+    credential_ciphertext: Option<String>,
     _config: serde_json::Value,
 }
 
@@ -50,7 +56,11 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/media/connections/{id}/entries", get(list_entries))
         .route(
             "/api/v1/media/connections/{id}/media/{*tail}",
-            get(proxy_media),
+            get(proxy_connection_media),
+        )
+        .route(
+            "/api/v1/media/remote/{version_id}",
+            get(proxy_indexed_version),
         )
 }
 
@@ -60,7 +70,7 @@ async fn connection(
     id: Uuid,
 ) -> Result<Connection, AuthError> {
     sqlx::query_as(
-        "SELECT kind,endpoint,config FROM media_source_connections WHERE id=$1 AND server_id=$2",
+        "SELECT kind,endpoint,credential_ciphertext,config FROM media_source_connections WHERE id=$1 AND server_id=$2",
     )
     .bind(id)
     .bind(context.server_id)
@@ -68,6 +78,44 @@ async fn connection(
     .await
     .map_err(|_| AuthError::Unavailable)?
     .ok_or(AuthError::Forbidden)
+}
+
+fn credential_key() -> Result<[u8; 32], AuthError> {
+    let encoded =
+        std::env::var("YUNOVA_CLOUD_CREDENTIAL_KEY").map_err(|_| AuthError::Unavailable)?;
+    let bytes = BASE64.decode(encoded).map_err(|_| AuthError::Unavailable)?;
+    bytes.try_into().map_err(|_| AuthError::Unavailable)
+}
+
+pub(crate) fn decrypt_credential_value(
+    ciphertext: Option<&str>,
+) -> Result<Option<String>, AuthError> {
+    let Some(ciphertext) = ciphertext else {
+        return Ok(None);
+    };
+    let bytes = BASE64
+        .decode(ciphertext)
+        .map_err(|_| AuthError::Unavailable)?;
+    if bytes.len() <= 24 {
+        return Err(AuthError::Unavailable);
+    }
+    let key = credential_key()?;
+    let cipher = XChaCha20Poly1305::new((&key).into());
+    let nonce: &[u8; 24] = bytes[..24].try_into().map_err(|_| AuthError::Unavailable)?;
+    let plaintext = cipher
+        .decrypt(nonce.into(), &bytes[24..])
+        .map_err(|_| AuthError::Unavailable)?;
+    String::from_utf8(plaintext)
+        .map(Some)
+        .map_err(|_| AuthError::Unavailable)
+}
+
+fn decrypt_credential(connection: &Connection) -> Result<Option<String>, AuthError> {
+    decrypt_credential_value(connection.credential_ciphertext.as_deref())
+}
+
+fn basic_authorization(credential: &str) -> String {
+    format!("Basic {}", BASE64.encode(credential.as_bytes()))
 }
 
 fn validate_endpoint(connection: &Connection) -> Result<&str, AuthError> {
@@ -88,30 +136,24 @@ fn validate_endpoint(connection: &Connection) -> Result<&str, AuthError> {
 async fn request_webdav(
     endpoint: &str,
     path: Option<&str>,
+    credential: Option<String>,
 ) -> Result<Vec<RemoteEntry>, &'static str> {
-    let endpoint = if let Some(path) = path {
-        let mut url = reqwest::Url::parse(endpoint).map_err(|_| "invalid_endpoint")?;
-        let joined = format!(
-            "{}/{}",
-            url.path().trim_end_matches('/'),
-            path.trim_start_matches('/')
-        );
-        url.set_path(&joined);
-        url
-    } else {
-        reqwest::Url::parse(endpoint).map_err(|_| "invalid_endpoint")?
-    };
+    let endpoint = build_remote_url(endpoint, path)?;
     let client = reqwest::Client::builder()
         .danger_accept_invalid_certs(false)
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|_| "client_unavailable")?;
-    let response = client
+    let mut request = client
         .request(
             Method::from_bytes(b"PROPFIND").map_err(|_| "method_invalid")?,
             endpoint,
         )
-        .header("Depth", "1")
+        .header("Depth", "1");
+    if let Some(credential) = credential {
+        request = request.header("Authorization", basic_authorization(&credential));
+    }
+    let response = request
         .header("Content-Length", "0")
         .send()
         .await
@@ -119,45 +161,119 @@ async fn request_webdav(
     if !response.status().is_success() && response.status().as_u16() != 207 {
         return Err("remote_http_error");
     }
-    let body = response.bytes().await.map_err(|_| "remote_body_error")?;
-    if body.len() > MAX_BODY {
-        return Err("remote_body_too_large");
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| "remote_body_error")?;
+        if body.len().saturating_add(chunk.len()) > MAX_BODY {
+            return Err("remote_body_too_large");
+        }
+        body.extend_from_slice(&chunk);
     }
-    Ok(parse_hrefs(&body))
+    parse_hrefs(&body)
 }
 
-fn parse_hrefs(body: &[u8]) -> Vec<RemoteEntry> {
-    let text = String::from_utf8_lossy(body);
-    let mut entries = Vec::new();
-    let mut cursor = text.as_ref();
-    while entries.len() < MAX_ENTRIES {
-        let Some(start) = cursor.find("<d:href>").or_else(|| cursor.find("<href>")) else {
-            break;
-        };
-        let after = &cursor[start..];
-        let Some(open_end) = after.find('>') else {
-            break;
-        };
-        let Some(close) = after[open_end + 1..].find('<') else {
-            break;
-        };
-        let href = after[open_end + 1..open_end + 1 + close].trim();
-        if !href.is_empty() {
-            let name = href
-                .trim_end_matches('/')
-                .rsplit('/')
-                .next()
-                .unwrap_or(href)
-                .to_owned();
-            entries.push(RemoteEntry {
-                href: href.to_owned(),
-                name,
-                collection: href.ends_with('/'),
-            });
+fn build_remote_url(endpoint: &str, path: Option<&str>) -> Result<reqwest::Url, &'static str> {
+    let mut url = reqwest::Url::parse(endpoint).map_err(|_| "invalid_endpoint")?;
+    if let Some(path) = path {
+        if path.len() > 4096
+            || path.chars().any(char::is_control)
+            || path.split('/').any(|segment| segment == "..")
+        {
+            return Err("invalid_path");
         }
-        cursor = &after[open_end + 1 + close + 1..];
+        let joined = format!(
+            "{}/{}",
+            url.path().trim_end_matches('/'),
+            path.trim_start_matches('/')
+        );
+        url.set_path(&joined);
     }
-    entries
+    Ok(url)
+}
+
+fn parse_hrefs(body: &[u8]) -> Result<Vec<RemoteEntry>, &'static str> {
+    let mut reader = Reader::from_reader(body);
+    reader.config_mut().trim_text(true);
+    reader.config_mut().check_end_names = true;
+    let mut buffer = Vec::new();
+    let mut current: Option<(String, bool)> = None;
+    let mut in_response = false;
+    let mut in_href = false;
+    let mut entries = Vec::new();
+    loop {
+        let event = match reader.read_event_into(&mut buffer) {
+            Ok(event) => event,
+            Err(_) => return Err("remote_xml_invalid"),
+        };
+        match event {
+            Event::Start(tag) => {
+                let local = tag.local_name().as_ref().to_ascii_lowercase();
+                match local.as_str() {
+                    "response" if !in_response => {
+                        in_response = true;
+                        current = Some((String::new(), false));
+                    }
+                    "href" if in_response => in_href = true,
+                    "collection" if in_response => {
+                        if let Some((_, collection)) = current.as_mut() {
+                            *collection = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Event::Empty(tag) => {
+                if in_response && tag.local_name().as_ref().eq_ignore_ascii_case("collection") {
+                    if let Some((_, collection)) = current.as_mut() {
+                        *collection = true;
+                    }
+                }
+            }
+            Event::Text(text) if in_href => {
+                let value = text.xml_content(XmlVersion::Implicit1_0).into_owned();
+                if let Some((href, _)) = current.as_mut() {
+                    href.push_str(&value);
+                }
+                in_href = false;
+            }
+            Event::End(tag) => {
+                let local = tag.local_name().as_ref().to_ascii_lowercase();
+                if local == "href" {
+                    in_href = false;
+                }
+                if local == "response" && in_response {
+                    if let Some((href, collection)) = current.take() {
+                        if !href.is_empty() {
+                            let name = href
+                                .trim_end_matches('/')
+                                .rsplit('/')
+                                .next()
+                                .unwrap_or(&href)
+                                .to_owned();
+                            entries.push(RemoteEntry {
+                                href,
+                                name,
+                                collection,
+                            });
+                        }
+                    }
+                    in_response = false;
+                    if entries.len() >= MAX_ENTRIES {
+                        break;
+                    }
+                }
+            }
+            Event::DocType(_) => return Err("remote_dtd_rejected"),
+            Event::Eof => break,
+            _ => {}
+        }
+        buffer.clear();
+    }
+    if entries.is_empty() {
+        return Err("remote_xml_no_responses");
+    }
+    Ok(entries)
 }
 
 async fn update_status(pool: &sqlx::PgPool, id: Uuid, status: &str, error: Option<&str>) {
@@ -172,10 +288,14 @@ async fn probe_connection(
 ) -> Result<Response, AuthError> {
     context.require_admin()?;
     let connection = connection(&state.pool, &context, id).await?;
-    let result = match connection.kind.as_str() {
-        "webdav" => request_webdav(validate_endpoint(&connection)?, None)
-            .await
-            .map(|entries| json!({"entries": entries})),
+    let result: Result<serde_json::Value, &'static str> = match connection.kind.as_str() {
+        "webdav" => {
+            let credential = decrypt_credential(&connection).map_err(|_| AuthError::Unavailable)?;
+            request_webdav(validate_endpoint(&connection)?, None, credential)
+                .await
+                .map(|entries| json!({"entries": entries}))
+                .map_err(|_| "remote_error")
+        }
         "strm" => Ok(json!({"entries": [], "mode": "reference-only"})),
         "google_drive" => Err("oauth_required"),
         _ => Err("unsupported_kind"),
@@ -192,31 +312,39 @@ async fn probe_connection(
     }
 }
 
+async fn proxy_connection_media(
+    State(state): State<AppState>,
+    context: AuthContext,
+    path: Path<(Uuid, String)>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, AuthError> {
+    context.require_admin()?;
+    proxy_media(State(state), context, path, headers).await
+}
+
 async fn proxy_media(
     State(state): State<AppState>,
     context: AuthContext,
     Path((id, tail)): Path<(Uuid, String)>,
     headers: axum::http::HeaderMap,
 ) -> Result<Response, AuthError> {
-    context.require_user(context.user_id)?;
     let connection = connection(&state.pool, &context, id).await?;
     if connection.kind != "webdav" {
         return Err(AuthError::BadRequest);
     }
     let endpoint = validate_endpoint(&connection)?;
-    let mut url = reqwest::Url::parse(endpoint).map_err(|_| AuthError::BadRequest)?;
-    url.set_path(&format!(
-        "{}/{}",
-        url.path().trim_end_matches('/'),
-        tail.trim_start_matches('/')
-    ));
+    let url = build_remote_url(endpoint, Some(&tail)).map_err(|_| AuthError::BadRequest)?;
     let client = reqwest::Client::builder()
+        .danger_accept_invalid_certs(false)
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|_| AuthError::Unavailable)?;
     let mut request = client.get(url);
+    if let Some(credential) = decrypt_credential(&connection)? {
+        request = request.header("Authorization", basic_authorization(&credential));
+    }
     if let Some(range) = headers
-        .get(axum::http::header::RANGE)
+        .get(header::RANGE)
         .and_then(|value| value.to_str().ok())
     {
         request = request.header(reqwest::header::RANGE, range);
@@ -232,19 +360,80 @@ async fn proxy_media(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("application/octet-stream")
         .to_owned();
-    let body = response.bytes().await.map_err(|_| AuthError::Unavailable)?;
-    if body.len() > 64 * 1024 * 1024 {
-        return Err(AuthError::Unavailable);
-    }
-    let mut output = Response::new(body.into());
-    *output.status_mut() = StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    output.headers_mut().insert(
-        axum::http::header::CONTENT_TYPE,
-        content_type
-            .parse()
-            .unwrap_or_else(|_| "application/octet-stream".parse().unwrap()),
+    let upstream_range = response
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let upstream_length = response
+        .headers()
+        .get(reqwest::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let mut downstream =
+        Response::new(Body::from_stream(response.bytes_stream().map(|result| {
+            result.map_err(|_| std::io::Error::other("remote stream failed"))
+        })));
+    *downstream.status_mut() =
+        StatusCode::from_u16(status.as_u16()).map_err(|_| AuthError::Unavailable)?;
+    downstream.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&content_type)
+            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
     );
-    Ok(output)
+    downstream
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    downstream
+        .headers_mut()
+        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    if let Some(value) = upstream_range
+        .as_deref()
+        .and_then(|value| HeaderValue::from_str(value).ok())
+    {
+        downstream
+            .headers_mut()
+            .insert(header::CONTENT_RANGE, value);
+    }
+    if let Some(value) = upstream_length
+        .as_deref()
+        .and_then(|value| HeaderValue::from_str(value).ok())
+    {
+        downstream
+            .headers_mut()
+            .insert(header::CONTENT_LENGTH, value);
+    }
+    Ok(downstream)
+}
+
+#[derive(Debug, FromRow)]
+struct IndexedRemoteVersion {
+    connection_id: Uuid,
+    relative_path: String,
+}
+
+async fn proxy_indexed_version(
+    State(state): State<AppState>,
+    context: AuthContext,
+    Path(version_id): Path<Uuid>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, AuthError> {
+    let version: IndexedRemoteVersion = sqlx::query_as(
+        "SELECT s.connection_id,v.relative_path FROM media_versions v JOIN media_sources s ON s.id=v.source_id JOIN media_source_connections c ON c.id=s.connection_id AND c.server_id=s.server_id WHERE v.id=$1 AND v.status='available' AND s.server_id=$2 AND c.kind='webdav'",
+    )
+    .bind(version_id)
+    .bind(context.server_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?
+    .ok_or(AuthError::Forbidden)?;
+    proxy_media(
+        State(state),
+        context,
+        Path((version.connection_id, version.relative_path)),
+        headers,
+    )
+    .await
 }
 
 async fn list_entries(
@@ -259,7 +448,8 @@ async fn list_entries(
         return Err(AuthError::BadRequest);
     }
     let endpoint = validate_endpoint(&connection)?;
-    let entries = request_webdav(endpoint, query.path.as_deref())
+    let credential = decrypt_credential(&connection)?;
+    let entries = request_webdav(endpoint, query.path.as_deref(), credential)
         .await
         .map_err(|_| AuthError::Unavailable)?;
     Ok((

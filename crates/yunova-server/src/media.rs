@@ -11,6 +11,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use chacha20poly1305::{KeyInit, XChaCha20Poly1305, aead::Aead};
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
 use time::OffsetDateTime;
@@ -49,6 +51,7 @@ struct SourceSummary {
     id: Uuid,
     root_path: String,
     canonical_root: String,
+    connection_id: Option<Uuid>,
     status: String,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
@@ -218,6 +221,10 @@ pub fn routes() -> Router<AppState> {
             axum::routing::delete(delete_connection),
         )
         .route(
+            "/api/v1/media/connections/{id}/mount",
+            post(mount_connection),
+        )
+        .route(
             "/api/v1/media/sources/{source_id}/scan-status",
             get(scan_status),
         )
@@ -262,7 +269,7 @@ async fn add_source(
         r#"INSERT INTO media_sources(id,server_id,root_path,canonical_root)
            VALUES ($1,$2,$3,$4)
            ON CONFLICT (server_id,canonical_root) DO UPDATE SET root_path=EXCLUDED.root_path, status='online', updated_at=CURRENT_TIMESTAMP
-           RETURNING id,root_path,canonical_root,status,created_at,updated_at"#,
+           RETURNING id,root_path,canonical_root,connection_id,status,created_at,updated_at"#,
     )
     .bind(Uuid::new_v4()).bind(context.server_id).bind(&body.root_path)
     .bind(canonical.to_string_lossy().to_string()).fetch_one(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
@@ -274,9 +281,105 @@ async fn list_sources(
     context: AuthContext,
 ) -> Result<Response, AuthError> {
     context.require_admin()?;
-    let sources: Vec<SourceSummary> = sqlx::query_as("SELECT id,root_path,canonical_root,status,created_at,updated_at FROM media_sources WHERE server_id=$1 ORDER BY created_at,id")
+    let sources: Vec<SourceSummary> = sqlx::query_as("SELECT id,root_path,canonical_root,connection_id,status,created_at,updated_at FROM media_sources WHERE server_id=$1 ORDER BY created_at,id")
         .bind(context.server_id).fetch_all(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
     Ok(response(sources, StatusCode::OK))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ConnectionMountRequest {
+    connection_id: Uuid,
+    remote_path: Option<String>,
+}
+
+async fn mount_connection(
+    State(state): State<AppState>,
+    context: AuthContext,
+    Json(body): Json<ConnectionMountRequest>,
+) -> Result<Response, AuthError> {
+    context.require_admin()?;
+    let path = body.remote_path.unwrap_or_default();
+    if path.len() > 4096
+        || path.chars().any(char::is_control)
+        || path.split('/').any(|segment| segment == "..")
+    {
+        return Err(AuthError::BadRequest);
+    }
+    let remote: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT kind,endpoint,credential_ciphertext FROM media_source_connections WHERE id=$1 AND server_id=$2",
+    )
+    .bind(body.connection_id)
+    .bind(context.server_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    let Some((kind, endpoint, credential_ciphertext)) = remote else {
+        return Err(AuthError::Forbidden);
+    };
+    if kind != "webdav" {
+        return Err(AuthError::BadRequest);
+    }
+    let endpoint = endpoint.ok_or(AuthError::BadRequest)?;
+    let parsed_endpoint = reqwest::Url::parse(&endpoint).map_err(|_| AuthError::BadRequest)?;
+    if !matches!(parsed_endpoint.scheme(), "http" | "https")
+        || parsed_endpoint.username() != ""
+        || parsed_endpoint.password().is_some()
+    {
+        return Err(AuthError::BadRequest);
+    }
+    if path.is_empty() {
+        let credential = crate::cloud::decrypt_credential_value(credential_ciphertext.as_deref())?;
+        let client = reqwest::Client::builder()
+            .danger_accept_invalid_certs(false)
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .map_err(|_| AuthError::Unavailable)?;
+        let mut request = client
+            .request(
+                reqwest::Method::from_bytes(b"PROPFIND").map_err(|_| AuthError::BadRequest)?,
+                &endpoint,
+            )
+            .header("Depth", "0")
+            .header("Content-Length", "0");
+        if let Some(credential) = credential {
+            request = request.header(
+                "Authorization",
+                format!("Basic {}", BASE64.encode(credential.as_bytes())),
+            );
+        }
+        let probe = request
+            .send()
+            .await
+            .map_err(|_| AuthError::Unavailable)?
+            .status()
+            .as_u16();
+        if probe != 207 && !(200..300).contains(&probe) {
+            return Err(AuthError::Unavailable);
+        }
+    }
+    let canonical = format!("webdav://{}/{}", body.connection_id, path.trim_matches('/'));
+    let root = if path.trim_matches('/').is_empty() {
+        endpoint.trim_end_matches('/').to_owned()
+    } else {
+        format!(
+            "{}/{}",
+            endpoint.trim_end_matches('/'),
+            path.trim_matches('/')
+        )
+    };
+    let source: SourceSummary = sqlx::query_as(
+        "INSERT INTO media_sources(id,server_id,root_path,canonical_root,connection_id,status) VALUES($1,$2,$3,$4,$5,'online') ON CONFLICT(server_id,canonical_root) DO UPDATE SET root_path=EXCLUDED.root_path,connection_id=EXCLUDED.connection_id,status='online',updated_at=clock_timestamp() RETURNING id,root_path,canonical_root,connection_id,status,created_at,updated_at",
+    )
+    .bind(Uuid::new_v4())
+    .bind(context.server_id)
+    .bind(root)
+    .bind(canonical)
+    .bind(body.connection_id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    Ok(response(source, StatusCode::CREATED))
 }
 
 async fn start_scan(
@@ -350,6 +453,26 @@ fn validate_connection_credential(credential: Option<&str>) -> Result<(), AuthEr
     Ok(())
 }
 
+fn encrypt_connection_credential(value: Option<&str>) -> Result<Option<String>, AuthError> {
+    let Some(value) = value else { return Ok(None) };
+    let encoded_key =
+        std::env::var("YUNOVA_CLOUD_CREDENTIAL_KEY").map_err(|_| AuthError::Unavailable)?;
+    let key: [u8; 32] = BASE64
+        .decode(encoded_key)
+        .map_err(|_| AuthError::Unavailable)?
+        .try_into()
+        .map_err(|_| AuthError::Unavailable)?;
+    let cipher = XChaCha20Poly1305::new((&key).into());
+    let nonce: [u8; 24] = std::array::from_fn(|_| rand::random());
+    let mut output = nonce.to_vec();
+    output.extend(
+        cipher
+            .encrypt((&nonce).into(), value.as_bytes())
+            .map_err(|_| AuthError::Unavailable)?,
+    );
+    Ok(Some(BASE64.encode(output)))
+}
+
 fn valid_connection_kind(kind: &str) -> bool {
     matches!(kind, "webdav" | "google_drive" | "strm")
 }
@@ -371,6 +494,7 @@ async fn create_connection(
         return Err(AuthError::BadRequest);
     }
     validate_connection_credential(body.credential.as_deref())?;
+    let encrypted_credential = encrypt_connection_credential(body.credential.as_deref())?;
     let connection: ConnectionSummary = sqlx::query_as(
         "INSERT INTO media_source_connections(id,server_id,name,kind,endpoint,credential_ciphertext,config) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id,name,kind,endpoint,config,(credential_ciphertext IS NOT NULL) AS has_credential,status,last_error_code,created_at,updated_at",
     )
@@ -379,7 +503,7 @@ async fn create_connection(
     .bind(body.name.trim())
     .bind(body.kind)
     .bind(body.endpoint)
-    .bind(body.credential)
+    .bind(encrypted_credential)
     .bind(body.config)
     .fetch_one(&state.pool)
     .await

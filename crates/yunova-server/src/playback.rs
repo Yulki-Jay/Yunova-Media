@@ -16,9 +16,12 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use base64::Engine as _;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use sqlx::FromRow;
+use tokio_stream::StreamExt;
+
 use tokio::{
     fs::File,
     io::{AsyncReadExt, AsyncSeekExt},
@@ -348,7 +351,121 @@ async fn stream_version(
         stream_from_user_auth(&state.pool, version_id, &headers, query.api_key.as_deref()).await?
     };
     if version.reference_uri.is_some() {
-        return Err(AuthError::Forbidden);
+        let reference = version
+            .reference_uri
+            .as_deref()
+            .ok_or(AuthError::Forbidden)?;
+        let suffix = reference
+            .strip_prefix("yunova-remote://")
+            .ok_or(AuthError::Forbidden)?;
+        let connection_id = suffix
+            .split('/')
+            .next()
+            .and_then(|value| Uuid::parse_str(value).ok())
+            .ok_or(AuthError::Forbidden)?;
+        let remote_path = suffix
+            .split_once('/')
+            .map(|(_, path)| path)
+            .ok_or(AuthError::Forbidden)?;
+        if remote_path.len() > 4096
+            || remote_path.chars().any(char::is_control)
+            || remote_path.split('/').any(|segment| segment == "..")
+        {
+            return Err(AuthError::Forbidden);
+        }
+        let server = auth::server(&state.pool).await?;
+        let (endpoint, credential_ciphertext): (String, Option<String>) = sqlx::query_as("SELECT c.endpoint,c.credential_ciphertext FROM media_versions v JOIN media_sources s ON s.id=v.source_id JOIN media_source_connections c ON c.id=s.connection_id AND c.server_id=s.server_id WHERE v.id=$1 AND s.server_id=$2 AND s.connection_id=$3 AND v.status='available' AND c.kind='webdav'")
+            .bind(version_id).bind(server.id).bind(connection_id).fetch_optional(&state.pool).await.map_err(|_|AuthError::Unavailable)?.ok_or(AuthError::Forbidden)?;
+        let mut url = reqwest::Url::parse(&endpoint).map_err(|_| AuthError::BadRequest)?;
+        url.set_path(&format!(
+            "{}/{}",
+            url.path().trim_end_matches('/'),
+            remote_path.trim_start_matches('/')
+        ));
+        let client = reqwest::Client::builder()
+            .danger_accept_invalid_certs(false)
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .map_err(|_| AuthError::Unavailable)?;
+        let credential = crate::cloud::decrypt_credential_value(credential_ciphertext.as_deref())?;
+        let mut request = if method == Method::HEAD {
+            client.head(url)
+        } else {
+            client.get(url)
+        };
+        if let Some(credential) = credential {
+            request = request.header(
+                "Authorization",
+                format!(
+                    "Basic {}",
+                    base64::engine::general_purpose::STANDARD.encode(credential.as_bytes())
+                ),
+            );
+        }
+        if let Some(range) = headers
+            .get(header::RANGE)
+            .and_then(|value| value.to_str().ok())
+        {
+            request = request.header(reqwest::header::RANGE, range);
+        }
+        let upstream = request.send().await.map_err(|_| AuthError::Unavailable)?;
+        if !upstream.status().is_success()
+            && upstream.status() != reqwest::StatusCode::PARTIAL_CONTENT
+        {
+            return Err(AuthError::Unavailable);
+        }
+        let status =
+            StatusCode::from_u16(upstream.status().as_u16()).map_err(|_| AuthError::Unavailable)?;
+        let content_type = upstream
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_owned();
+        let content_range = upstream
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let content_length = upstream
+            .headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let body =
+            if method == Method::HEAD {
+                Body::empty()
+            } else {
+                Body::from_stream(upstream.bytes_stream().map(|result| {
+                    result.map_err(|_| std::io::Error::other("remote stream failed"))
+                }))
+            };
+        let mut proxied = Response::new(body);
+        *proxied.status_mut() = status;
+        proxied.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_str(&content_type)
+                .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+        );
+        proxied
+            .headers_mut()
+            .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+        proxied
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        if let Some(value) = content_range
+            .as_deref()
+            .and_then(|value| HeaderValue::from_str(value).ok())
+        {
+            proxied.headers_mut().insert(header::CONTENT_RANGE, value);
+        }
+        if let Some(value) = content_length
+            .as_deref()
+            .and_then(|value| HeaderValue::from_str(value).ok())
+        {
+            proxied.headers_mut().insert(header::CONTENT_LENGTH, value);
+        }
+        return Ok(proxied);
     }
     let path = PathBuf::from(&version.canonical_root).join(&version.relative_path);
     let metadata = tokio::fs::symlink_metadata(&path)

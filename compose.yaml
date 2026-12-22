@@ -20,6 +20,7 @@ services:
       DATABASE_URL: ${DATABASE_URL:?设置与数据库密码匹配且正确 URL 编码的 PostgreSQL URL}
       YUNOVA_DB_MAX_CONNECTIONS: "4"
       YUNOVA_HEALTH_TIMEOUT_MS: "1000"
+      YUNOVA_CLOUD_CREDENTIAL_KEY: ${YUNOVA_CLOUD_CREDENTIAL_KEY:?设置云端凭据加密密钥}
     ports:
       - "127.0.0.1:${YUNOVA_PORT:-8096}:8096"
     depends_on:
