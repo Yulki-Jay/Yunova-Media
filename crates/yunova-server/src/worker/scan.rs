@@ -540,7 +540,11 @@ async fn persist(
                 .push_bind(value.size_bytes)
                 .push_bind(value.mtime_ns)
                 .push_bind("available")
-                .push_bind("pending")
+                .push_bind(if value.strm_target.is_some() {
+                    "unavailable"
+                } else {
+                    "pending"
+                })
                 .push_bind(value.run_id)
                 .push_bind(&value.strm_target);
         });

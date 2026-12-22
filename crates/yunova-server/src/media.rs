@@ -173,6 +173,10 @@ pub fn routes() -> Router<AppState> {
             post(create_collection).get(list_collections),
         )
         .route(
+            "/api/v1/media/collections/{id}",
+            axum::routing::put(update_collection).delete(delete_collection),
+        )
+        .route(
             "/api/v1/media/collections/{id}/items",
             get(collection_items),
         )
@@ -341,6 +345,62 @@ async fn list_collections(
     Ok(response(collections, StatusCode::OK))
 }
 
+async fn update_collection(
+    State(state): State<AppState>,
+    context: AuthContext,
+    AxumPath(id): AxumPath<Uuid>,
+    Json(body): Json<CollectionRequest>,
+) -> Result<Response, AuthError> {
+    context.require_admin()?;
+    if body.name.trim().is_empty()
+        || body.name.len() > 200
+        || body.name.chars().any(char::is_control)
+    {
+        return Err(AuthError::BadRequest);
+    }
+    let collection: CollectionSummary = sqlx::query_as(
+        "UPDATE media_collections SET name=$3,definition=$4,updated_at=clock_timestamp() WHERE id=$1 AND server_id=$2 RETURNING id,name,definition,created_at,updated_at",
+    )
+    .bind(id)
+    .bind(context.server_id)
+    .bind(body.name.trim())
+    .bind(body.definition)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?
+    .ok_or(AuthError::Forbidden)?;
+    Ok(response(collection, StatusCode::OK))
+}
+
+async fn delete_collection(
+    State(state): State<AppState>,
+    context: AuthContext,
+    AxumPath(id): AxumPath<Uuid>,
+) -> Result<Response, AuthError> {
+    context.require_admin()?;
+    let result = sqlx::query("DELETE FROM media_collections WHERE id=$1 AND server_id=$2")
+        .bind(id)
+        .bind(context.server_id)
+        .execute(&state.pool)
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+    if result.rows_affected() != 1 {
+        return Err(AuthError::Forbidden);
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn definition_strings(definition: &serde_json::Value, key: &str) -> Option<Vec<String>> {
+    let values = definition.get(key)?.as_array()?;
+    let values: Vec<String> = values
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .map(str::to_owned)
+        .collect();
+    (!values.is_empty()).then_some(values)
+}
+
 async fn collection_items(
     State(state): State<AppState>,
     context: AuthContext,
@@ -378,12 +438,16 @@ async fn collection_items(
         .get("unwatchedOnly")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
+    let hdr = definition.get("hdr").and_then(serde_json::Value::as_bool);
     let excluded_term = definition
         .get("excludeTitle")
         .and_then(serde_json::Value::as_str)
         .map(|value| format!("%{value}%"));
-    let items: Vec<ItemSummary> = sqlx::query_as(
-        "SELECT i.id,i.title,i.media_type,i.created_at,i.updated_at,v.id AS version_id FROM media_items i JOIN media_versions v ON v.item_id=i.id JOIN media_sources s ON s.id=v.source_id LEFT JOIN playback_progress p ON p.server_id=i.server_id AND p.user_id=$1 AND p.item_id=i.id WHERE i.server_id=$2 AND v.status='available' AND v.file_kind='video' AND ($3::text IS NULL OR i.title ILIKE $3) AND ($4::text IS NULL OR i.title NOT ILIKE $4) AND ($5::boolean=FALSE OR COALESCE(p.completed,FALSE)=FALSE) AND ($6::int IS NULL OR i.release_year >= $6) AND ($7::int IS NULL OR i.release_year <= $7) AND ($8::double precision IS NULL OR i.community_rating >= $8) ORDER BY i.title,i.id LIMIT $9 OFFSET $10",
+    let countries = definition_strings(&definition, "countries");
+    let languages = definition_strings(&definition, "languages");
+    let genres = definition_strings(&definition, "genres");
+    let total: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT i.id) FROM media_items i JOIN media_versions v ON v.item_id=i.id JOIN media_sources s ON s.id=v.source_id LEFT JOIN playback_progress p ON p.server_id=i.server_id AND p.user_id=$1 AND p.item_id=i.id WHERE i.server_id=$2 AND v.status='available' AND v.file_kind='video' AND ($3::text IS NULL OR i.title ILIKE $3) AND ($4::text IS NULL OR i.title NOT ILIKE $4) AND ($5::boolean=FALSE OR COALESCE(p.completed,FALSE)=FALSE) AND ($6::int IS NULL OR i.release_year >= $6) AND ($7::int IS NULL OR i.release_year <= $7) AND ($8::double precision IS NULL OR i.community_rating >= $8) AND ($9::boolean IS NULL OR i.hdr=$9) AND ($10::text[] IS NULL OR i.country_codes && $10) AND ($11::text[] IS NULL OR i.languages && $11) AND ($12::text[] IS NULL OR i.genres && $12)",
     )
     .bind(context.user_id)
     .bind(context.server_id)
@@ -393,12 +457,41 @@ async fn collection_items(
     .bind(min_year)
     .bind(max_year)
     .bind(min_rating)
+    .bind(hdr)
+    .bind(&countries)
+    .bind(&languages)
+    .bind(&genres)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    let items: Vec<ItemSummary> = sqlx::query_as(
+        "SELECT i.id,i.title,i.media_type,i.created_at,i.updated_at,v.id AS version_id FROM media_items i JOIN media_versions v ON v.item_id=i.id JOIN media_sources s ON s.id=v.source_id LEFT JOIN playback_progress p ON p.server_id=i.server_id AND p.user_id=$1 AND p.item_id=i.id WHERE i.server_id=$2 AND v.status='available' AND v.file_kind='video' AND ($3::text IS NULL OR i.title ILIKE $3) AND ($4::text IS NULL OR i.title NOT ILIKE $4) AND ($5::boolean=FALSE OR COALESCE(p.completed,FALSE)=FALSE) AND ($6::int IS NULL OR i.release_year >= $6) AND ($7::int IS NULL OR i.release_year <= $7) AND ($8::double precision IS NULL OR i.community_rating >= $8) AND ($9::boolean IS NULL OR i.hdr=$9) AND ($10::text[] IS NULL OR i.country_codes && $10) AND ($11::text[] IS NULL OR i.languages && $11) AND ($12::text[] IS NULL OR i.genres && $12) ORDER BY i.title,i.id LIMIT $13 OFFSET $14",
+    )
+    .bind(context.user_id)
+    .bind(context.server_id)
+    .bind(&pattern)
+    .bind(&excluded_term)
+    .bind(unwatched_only)
+    .bind(min_year)
+    .bind(max_year)
+    .bind(min_rating)
+    .bind(hdr)
+    .bind(&countries)
+    .bind(&languages)
+    .bind(&genres)
     .bind(limit)
     .bind(start)
     .fetch_all(&state.pool)
     .await
     .map_err(|_| AuthError::Unavailable)?;
-    Ok(response(items, StatusCode::OK))
+    Ok(response(
+        ItemPage {
+            items,
+            total_record_count: total,
+            start_index: start,
+        },
+        StatusCode::OK,
+    ))
 }
 
 async fn get_item(
