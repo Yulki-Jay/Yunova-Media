@@ -33,4 +33,4 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 ### M3 开发起步（2026-12-22）
 
 - 已在 `media` 模块增加自研动态集合持久模型和 API：管理员创建/列出集合，按认证用户返回集合条目；定义 JSONB 预留年份、评分、未看完、标题排除等规则，当前可执行规则为 `unwatchedOnly` 与 `excludeTitle`，未声明尚未存在的元数据列。
-- 这是 M3 的研发起步，不是 M3 完成；Google Drive/WebDAV/STRM、动态分类完整规则、跨源聚合、自动刮削和权限矩阵仍待实现。
+- 这是 M3 的研发起步，不是 M3 完成；Google Drive/WebDAV、动态分类完整规则、跨源聚合、自动刮削和权限矩阵仍待实现。STRM 已在扫描器内完成受限 reference URI 索引，但未实现远端读取或播放代理。

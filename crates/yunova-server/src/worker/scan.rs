@@ -42,6 +42,7 @@ struct FileObservation {
     title: String,
     size_bytes: i64,
     mtime_ns: i64,
+    strm_target: Option<String>,
 }
 #[derive(Debug, Default)]
 struct WalkResult {
@@ -58,6 +59,7 @@ struct VersionUpsert {
     size_bytes: i64,
     mtime_ns: i64,
     run_id: Uuid,
+    strm_target: Option<String>,
 }
 #[derive(Debug)]
 struct WorkerError {
@@ -301,10 +303,18 @@ fn walk(root: &Path, cancel: &AtomicBool) -> WalkResult {
             let file_kind = match ext.as_deref() {
                 Some(
                     "mp4" | "mkv" | "avi" | "mov" | "m4v" | "webm" | "ts" | "m2ts" | "mpg" | "mpeg"
-                    | "flv" | "wmv" | "3gp",
+                    | "flv" | "wmv" | "3gp" | "strm",
                 ) => "video",
                 Some("srt" | "ass" | "ssa" | "vtt") => "subtitle",
                 _ => continue,
+            };
+            let strm_target = if file_kind == "strm" {
+                match fs::read_to_string(&path) {
+                    Ok(value) if value.len() <= 8192 => sanitize_strm_reference(&value),
+                    _ => None,
+                }
+            } else {
+                None
             };
             let title = path
                 .file_stem()
@@ -323,10 +333,32 @@ fn walk(root: &Path, cancel: &AtomicBool) -> WalkResult {
                 title,
                 size_bytes: metadata.len().min(i64::MAX as u64) as i64,
                 mtime_ns,
+                strm_target,
             });
         }
     }
     result
+}
+
+fn sanitize_strm_reference(value: &str) -> Option<String> {
+    let value = value.trim();
+    if value.is_empty() || value.len() > 8192 || value.chars().any(char::is_control) {
+        return None;
+    }
+    if let Some((scheme, rest)) = value.split_once("://") {
+        if scheme.is_empty()
+            || !scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        {
+            return None;
+        }
+        let authority = rest.split('/').next().unwrap_or_default();
+        if authority.contains('@') {
+            return None;
+        }
+    }
+    Some(value.to_owned())
 }
 
 fn stable_item_id(source_id: Uuid, relative_path: &str) -> Uuid {
@@ -442,6 +474,7 @@ async fn persist(
             size_bytes: file.size_bytes,
             mtime_ns: file.mtime_ns,
             run_id,
+            strm_target: file.strm_target.clone(),
         });
     }
     for chunk in items.chunks(BATCH_SIZE) {
@@ -496,7 +529,7 @@ async fn persist(
             });
         }
         let mut query = QueryBuilder::<Postgres>::new(
-            "INSERT INTO media_versions(id,item_id,source_id,relative_path,file_kind,size_bytes,mtime_ns,status,probe_status,last_seen_run_id) ",
+            "INSERT INTO media_versions(id,item_id,source_id,relative_path,file_kind,size_bytes,mtime_ns,status,probe_status,last_seen_run_id,reference_uri) ",
         );
         query.push_values(chunk, |mut row, value| {
             row.push_bind(value.id)
@@ -508,9 +541,10 @@ async fn persist(
                 .push_bind(value.mtime_ns)
                 .push_bind("available")
                 .push_bind("pending")
-                .push_bind(value.run_id);
+                .push_bind(value.run_id)
+                .push_bind(&value.strm_target);
         });
-        query.push(" ON CONFLICT(source_id,relative_path) DO UPDATE SET item_id=COALESCE(EXCLUDED.item_id,media_versions.item_id),file_kind=EXCLUDED.file_kind,probe_status=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN 'pending' ELSE media_versions.probe_status END,probe_json=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.probe_json END,duration_ms=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.duration_ms END,video_codec=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.video_codec END,audio_codec=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.audio_codec END,width=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.width END,height=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.height END,size_bytes=EXCLUDED.size_bytes,mtime_ns=EXCLUDED.mtime_ns,status='available',last_seen_run_id=EXCLUDED.last_seen_run_id,updated_at=clock_timestamp()");
+        query.push(" ON CONFLICT(source_id,relative_path) DO UPDATE SET item_id=COALESCE(EXCLUDED.item_id,media_versions.item_id),file_kind=EXCLUDED.file_kind,reference_uri=EXCLUDED.reference_uri,probe_status=CASE WHEN EXCLUDED.reference_uri IS NOT NULL THEN 'unavailable' WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN 'pending' ELSE media_versions.probe_status END,probe_json=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.probe_json END,duration_ms=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.duration_ms END,video_codec=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.video_codec END,audio_codec=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.audio_codec END,width=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.width END,height=CASE WHEN EXCLUDED.size_bytes<>media_versions.size_bytes OR EXCLUDED.mtime_ns<>media_versions.mtime_ns THEN NULL ELSE media_versions.height END,size_bytes=EXCLUDED.size_bytes,mtime_ns=EXCLUDED.mtime_ns,status='available',last_seen_run_id=EXCLUDED.last_seen_run_id,updated_at=clock_timestamp()");
         if !fence(&mut tx, task, worker).await? {
             return Err(WorkerError {
                 retryable: false,
@@ -525,14 +559,17 @@ async fn persist(
                 retryable: true,
                 code: "media_write_failed",
             })?;
-        for version in chunk.iter().filter(|version| version.file_kind == "video") {
+        for version in chunk
+            .iter()
+            .filter(|version| version.file_kind == "video" && version.strm_target.is_none())
+        {
             if old.get(&version.relative_path).is_none_or(|previous| {
                 previous.1 != version.size_bytes || previous.2 != version.mtime_ns
             }) {
                 tasks::enqueue_with_executor(
                     &mut *tx,
                     "media.probe",
-                    serde_json::json!({"version_id": version.id, "size_bytes": version.size_bytes, "mtime_ns": version.mtime_ns}),
+                    serde_json::json!({"version_id": version.id, "size_bytes": version.size_bytes, "mtime_ns": version.mtime_ns, "strm_target": version.strm_target}),
                     Some(&format!(
                         "media-probe:{}:{}:{}:{}",
                         version.source_id,

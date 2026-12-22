@@ -73,6 +73,9 @@ struct ItemInfo {
     media_type: String,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
+    release_year: Option<i32>,
+    community_rating: Option<f64>,
+    hdr: bool,
 }
 
 #[derive(Serialize, FromRow)]
@@ -87,8 +90,12 @@ struct VersionSummary {
     mtime_ns: i64,
     status: String,
     probe_status: String,
+    is_reference: bool,
     created_at: OffsetDateTime,
     updated_at: OffsetDateTime,
+    release_year: Option<i32>,
+    community_rating: Option<f64>,
+    hdr: bool,
 }
 
 #[derive(Serialize)]
@@ -399,9 +406,9 @@ async fn get_item(
     context: AuthContext,
     AxumPath(id): AxumPath<Uuid>,
 ) -> Result<Response, AuthError> {
-    let item: ItemInfo = sqlx::query_as("SELECT id,title,media_type,created_at,updated_at FROM media_items WHERE id=$1 AND server_id=$2")
+    let item: ItemInfo = sqlx::query_as("SELECT id,title,media_type,created_at,updated_at,release_year,community_rating,hdr FROM media_items WHERE id=$1 AND server_id=$2")
         .bind(id).bind(context.server_id).fetch_optional(&state.pool).await.map_err(|_| AuthError::Unavailable)?.ok_or(AuthError::Forbidden)?;
-    let versions: Vec<VersionSummary> = sqlx::query_as("SELECT v.id,v.item_id,v.source_id,v.relative_path,v.file_kind,v.size_bytes,v.mtime_ns,v.status,v.probe_status,v.created_at,v.updated_at FROM media_versions v JOIN media_sources s ON s.id=v.source_id WHERE v.item_id=$1 AND s.server_id=$2 ORDER BY v.status,v.id")
+    let versions: Vec<VersionSummary> = sqlx::query_as("SELECT v.id,v.item_id,v.source_id,v.relative_path,v.file_kind,v.size_bytes,v.mtime_ns,v.status,v.probe_status,(v.reference_uri IS NOT NULL) AS is_reference,v.created_at,v.updated_at FROM media_versions v JOIN media_sources s ON s.id=v.source_id WHERE v.item_id=$1 AND s.server_id=$2 ORDER BY v.status,v.id")
         .bind(id).bind(context.server_id).fetch_all(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
     Ok(response(ItemDetail { item, versions }, StatusCode::OK))
 }

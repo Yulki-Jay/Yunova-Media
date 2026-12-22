@@ -37,6 +37,7 @@ struct VersionPath {
     item_id: Option<Uuid>,
     relative_path: String,
     canonical_root: String,
+    reference_uri: Option<String>,
 }
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -130,7 +131,7 @@ async fn find_version(
     context: &AuthContext,
     version_id: Uuid,
 ) -> Result<VersionPath, AuthError> {
-    sqlx::query_as("SELECT v.item_id,v.relative_path,s.canonical_root FROM media_versions v JOIN media_sources s ON s.id=v.source_id WHERE v.id=$1 AND s.server_id=$2 AND v.status='available'")
+    sqlx::query_as("SELECT v.item_id,v.relative_path,s.canonical_root,v.reference_uri FROM media_versions v JOIN media_sources s ON s.id=v.source_id WHERE v.id=$1 AND s.server_id=$2 AND v.status='available'")
         .bind(version_id).bind(context.server_id).fetch_optional(pool).await.map_err(|_|AuthError::Unavailable)?.ok_or(AuthError::Forbidden)
 }
 
@@ -318,7 +319,7 @@ async fn stream_grant(
     if token.len() > 128 {
         return Err(AuthError::Unauthorized);
     }
-    sqlx::query_as("SELECT v.item_id,v.relative_path,s.canonical_root FROM playback_stream_grants g JOIN playback_sessions p ON p.id=g.session_id AND p.server_id=g.server_id AND p.user_id=g.user_id AND p.device_id=g.device_id AND p.version_id=g.version_id JOIN media_versions v ON v.id=g.version_id JOIN media_sources s ON s.id=v.source_id AND s.server_id=g.server_id WHERE g.token_hash=$1 AND g.version_id=$2 AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp() AND p.state NOT IN ('stopped','ended') AND v.status='available'")
+    sqlx::query_as("SELECT v.item_id,v.relative_path,s.canonical_root,v.reference_uri FROM playback_stream_grants g JOIN playback_sessions p ON p.id=g.session_id AND p.server_id=g.server_id AND p.user_id=g.user_id AND p.device_id=g.device_id AND p.version_id=g.version_id JOIN media_versions v ON v.id=g.version_id JOIN media_sources s ON s.id=v.source_id AND s.server_id=g.server_id WHERE g.token_hash=$1 AND g.version_id=$2 AND g.revoked_at IS NULL AND g.expires_at>clock_timestamp() AND p.state NOT IN ('stopped','ended') AND v.status='available'")
         .bind(auth::token_hash(token)).bind(version_id).fetch_optional(pool).await.map_err(|_| AuthError::Unavailable)?.ok_or(AuthError::Unauthorized)
 }
 
@@ -346,6 +347,9 @@ async fn stream_version(
     } else {
         stream_from_user_auth(&state.pool, version_id, &headers, query.api_key.as_deref()).await?
     };
+    if version.reference_uri.is_some() {
+        return Err(AuthError::Forbidden);
+    }
     let path = PathBuf::from(&version.canonical_root).join(&version.relative_path);
     let metadata = tokio::fs::symlink_metadata(&path)
         .await

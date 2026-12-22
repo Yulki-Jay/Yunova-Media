@@ -83,8 +83,17 @@ pub async fn process_pending(pool: &PgPool) -> Result<u64, sqlx::Error> {
             .acquire()
             .await
             .map_err(|_| sqlx::Error::PoolClosed)?;
-        let path = PathBuf::from(root).join(relative);
-        let result = metadata::probe(&path).await;
+        let strm_target = task
+            .payload
+            .get("strm_target")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty());
+        let result = if strm_target.is_some() {
+            Err("strm_reference")
+        } else {
+            let path = PathBuf::from(root).join(relative);
+            metadata::probe(&path).await
+        };
         drop(permit);
         match result {
             Ok(probe) => {

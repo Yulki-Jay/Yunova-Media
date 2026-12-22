@@ -1,4 +1,7 @@
 -- M3 dynamic collections and metadata fields. 0009 is already published; keep this forward-only.
+ALTER TABLE media_versions
+    ADD COLUMN reference_uri TEXT CHECK (reference_uri IS NULL OR length(reference_uri) <= 8192);
+
 ALTER TABLE media_items
     ADD COLUMN release_year INTEGER CHECK (release_year IS NULL OR release_year BETWEEN 1800 AND 3000),
     ADD COLUMN country_codes TEXT[] NOT NULL DEFAULT '{}',
