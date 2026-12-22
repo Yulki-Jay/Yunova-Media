@@ -301,7 +301,169 @@ struct DriveStartPageToken {
 struct DriveChangesResponse {
     next_page_token: Option<String>,
     new_start_page_token: Option<String>,
-    changes: Vec<serde_json::Value>,
+    changes: Vec<DriveChange>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct DriveChange {
+    file_id: String,
+    removed: Option<bool>,
+    file: Option<DriveChangeFile>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct DriveChangeFile {
+    _id: String,
+    name: Option<String>,
+    _mime_type: Option<String>,
+    size: Option<String>,
+    modified_time: Option<String>,
+    trashed: Option<bool>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct DriveFilesResponse {
+    next_page_token: Option<String>,
+    incomplete_search: Option<bool>,
+    files: Vec<DriveFile>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct DriveFile {
+    id: String,
+    name: String,
+    _mime_type: Option<String>,
+    size: Option<String>,
+    modified_time: Option<String>,
+    trashed: Option<bool>,
+}
+
+#[derive(Debug, Clone)]
+struct DriveIndexFile {
+    id: String,
+    name: String,
+    title: String,
+    size: i64,
+    mtime_ns: i64,
+    file_kind: &'static str,
+    removed: bool,
+}
+
+fn drive_index_file(
+    id: &str,
+    name: &str,
+    size: Option<&str>,
+    modified: Option<&str>,
+    removed: bool,
+) -> Option<DriveIndexFile> {
+    if id.is_empty()
+        || id.len() > 512
+        || name.is_empty()
+        || name.len() > 1024
+        || name.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase());
+    let file_kind = match extension.as_deref() {
+        Some(
+            "mp4" | "mkv" | "avi" | "mov" | "m4v" | "webm" | "ts" | "m2ts" | "mpg" | "mpeg" | "flv"
+            | "wmv" | "3gp",
+        ) => "video",
+        Some("srt" | "ass" | "ssa" | "vtt") => "subtitle",
+        _ => return None,
+    };
+    let size = size
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|value| *value >= 0)
+        .unwrap_or(0);
+    let mtime_ns = modified
+        .and_then(|value| {
+            time::OffsetDateTime::parse(value, &time::format_description::well_known::Rfc3339).ok()
+        })
+        .map(|value| value.unix_timestamp_nanos().clamp(0, i64::MAX as i128) as i64)
+        .unwrap_or(0);
+    let title = name
+        .rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .unwrap_or(name)
+        .to_owned();
+    Some(DriveIndexFile {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        title,
+        size,
+        mtime_ns,
+        file_kind,
+        removed,
+    })
+}
+
+fn drive_item_id(connection_id: Uuid, file_id: &str) -> Uuid {
+    use sha2::Digest;
+    let mut hash = sha2::Sha256::new();
+    hash.update(connection_id.as_bytes());
+    hash.update([0]);
+    hash.update(file_id.as_bytes());
+    let digest = hash.finalize();
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Uuid::from_bytes(bytes)
+}
+
+async fn persist_drive_files(
+    pool: &sqlx::PgPool,
+    server_id: Uuid,
+    connection_id: Uuid,
+    source_id: Uuid,
+    files: &[DriveIndexFile],
+) -> Result<(), AuthError> {
+    for batch in files.chunks(128) {
+        let mut tx = pool.begin().await.map_err(|_| AuthError::Unavailable)?;
+        for file in batch {
+            let path = format!("{}/{}", file.id, file.name);
+            if path.len() > 4096 {
+                return Err(AuthError::BadRequest);
+            }
+            if file.removed {
+                sqlx::query("UPDATE media_versions SET status='missing',updated_at=clock_timestamp() WHERE source_id=$1 AND relative_path LIKE $2")
+                    .bind(source_id).bind(format!("{}/%",file.id)).execute(&mut *tx).await.map_err(|_|AuthError::Unavailable)?;
+                sqlx::query("INSERT INTO drive_change_tombstones(connection_id,file_id) VALUES($1,$2) ON CONFLICT(connection_id,file_id) DO UPDATE SET removed_at=clock_timestamp()")
+                    .bind(connection_id).bind(&file.id).execute(&mut *tx).await.map_err(|_|AuthError::Unavailable)?;
+                continue;
+            }
+            let item_id = if file.file_kind == "video" {
+                Some(drive_item_id(connection_id, &file.id))
+            } else {
+                None
+            };
+            if let Some(item_id) = item_id {
+                sqlx::query("INSERT INTO media_items(id,server_id,title,media_type) VALUES($1,$2,$3,'video') ON CONFLICT(id) DO UPDATE SET title=EXCLUDED.title,updated_at=clock_timestamp()")
+                .bind(item_id).bind(server_id).bind(&file.title).execute(&mut *tx).await.map_err(|_|AuthError::Unavailable)?;
+            }
+            let reference = if file.file_kind == "video" {
+                Some(format!("yunova-drive://{}/{}", connection_id, file.id))
+            } else {
+                None
+            };
+            sqlx::query("INSERT INTO media_versions(id,item_id,source_id,relative_path,file_kind,size_bytes,mtime_ns,status,probe_status,reference_uri) VALUES($1,$2,$3,$4,$5,$6,$7,'available',CASE WHEN $8::text IS NULL THEN 'pending' ELSE 'unavailable' END,$8) ON CONFLICT(source_id,relative_path) DO UPDATE SET item_id=COALESCE(EXCLUDED.item_id,media_versions.item_id),size_bytes=EXCLUDED.size_bytes,mtime_ns=EXCLUDED.mtime_ns,status='available',probe_status=CASE WHEN EXCLUDED.reference_uri IS NULL THEN 'pending' ELSE 'unavailable' END,reference_uri=EXCLUDED.reference_uri,updated_at=clock_timestamp()")
+                .bind(Uuid::new_v4()).bind(item_id).bind(source_id).bind(&path).bind(file.file_kind).bind(file.size).bind(file.mtime_ns).bind(reference).execute(&mut *tx).await.map_err(|_|AuthError::Unavailable)?;
+            sqlx::query(
+                "DELETE FROM drive_change_tombstones WHERE connection_id=$1 AND file_id=$2",
+            )
+            .bind(connection_id)
+            .bind(&file.id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| AuthError::Unavailable)?;
+        }
+        tx.commit().await.map_err(|_| AuthError::Unavailable)?;
+    }
+    Ok(())
 }
 
 async fn sync_drive(
@@ -315,9 +477,9 @@ async fn sync_drive(
     let Some((
         kind,
         config,
-        credential_ciphertext,
+        encrypted_refresh,
         _oauth_state,
-        drive_page_token,
+        saved_page_token,
         encrypted_client_secret,
     )) = row
     else {
@@ -326,8 +488,8 @@ async fn sync_drive(
     if kind != "google_drive" {
         return Err(AuthError::BadRequest);
     }
-    let refresh_token = decrypt_credential_value(credential_ciphertext.as_deref())?
-        .ok_or(AuthError::Unauthorized)?;
+    let refresh_token =
+        decrypt_credential_value(encrypted_refresh.as_deref())?.ok_or(AuthError::Unauthorized)?;
     let client_id = config
         .get("clientId")
         .and_then(serde_json::Value::as_str)
@@ -339,15 +501,14 @@ async fn sync_drive(
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|_| AuthError::Unavailable)?;
-    let form = [
-        ("client_id", client_id),
-        ("client_secret", client_secret.as_str()),
-        ("refresh_token", refresh_token.as_str()),
-        ("grant_type", "refresh_token"),
-    ];
     let token_response = client
         .post("https://oauth2.googleapis.com/token")
-        .form(&form)
+        .form(&[
+            ("client_id", client_id),
+            ("client_secret", client_secret.as_str()),
+            ("refresh_token", refresh_token.as_str()),
+            ("grant_type", "refresh_token"),
+        ])
         .send()
         .await
         .map_err(|_| AuthError::Unavailable)?;
@@ -362,54 +523,133 @@ async fn sync_drive(
     if refreshed.access_token.is_empty() || refreshed.access_token.len() > 8192 {
         return Err(AuthError::Unavailable);
     }
-    let page_token = if let Some(cursor) = drive_page_token {
-        cursor
+    let is_initial_sync = saved_page_token.is_none();
+    let seed = if let Some(token) = saved_page_token.clone() {
+        token
     } else {
-        let page_response = client
+        let response = client
             .get("https://www.googleapis.com/drive/v3/changes/startPageToken")
             .bearer_auth(&refreshed.access_token)
             .send()
             .await
             .map_err(|_| AuthError::Unavailable)?;
-        if !page_response.status().is_success() {
+        if !response.status().is_success() {
             return Err(AuthError::Unavailable);
         }
-        page_response
+        response
             .json::<DriveStartPageToken>()
             .await
             .map_err(|_| AuthError::Unavailable)?
             .start_page_token
     };
-    let changes_response = client
-        .get("https://www.googleapis.com/drive/v3/changes")
-        .bearer_auth(&refreshed.access_token)
-        .query(&[
-            ("pageToken", page_token.as_str()),
-            ("pageSize", "1000"),
-            ("includeRemoved", "true"),
-            ("supportsAllDrives", "true"),
-            ("includeItemsFromAllDrives", "true"),
-        ])
-        .send()
-        .await
-        .map_err(|_| AuthError::Unavailable)?;
-    if !changes_response.status().is_success() {
-        return Err(AuthError::Unavailable);
+    let mut current_token = seed;
+    let mut final_cursor = None::<String>;
+    let mut changes = Vec::<DriveIndexFile>::new();
+    for _ in 0..100 {
+        let response = client
+            .get("https://www.googleapis.com/drive/v3/changes")
+            .bearer_auth(&refreshed.access_token)
+            .query(&[
+                ("pageToken", current_token.as_str()),
+                ("pageSize", "1000"),
+                ("includeRemoved", "true"),
+                ("supportsAllDrives", "true"),
+                ("includeItemsFromAllDrives", "true"),
+            ])
+            .send()
+            .await
+            .map_err(|_| AuthError::Unavailable)?;
+        if !response.status().is_success() {
+            return Err(AuthError::Unavailable);
+        }
+        let page: DriveChangesResponse =
+            response.json().await.map_err(|_| AuthError::Unavailable)?;
+        let page_start = page.new_start_page_token.clone();
+        for change in page.changes {
+            if change.file_id.is_empty() || change.file_id.len() > 512 {
+                return Err(AuthError::Unavailable);
+            }
+            let removed = change.removed == Some(true)
+                || change
+                    .file
+                    .as_ref()
+                    .is_some_and(|file| file.trashed == Some(true));
+            if removed {
+                sqlx::query("INSERT INTO drive_change_tombstones(connection_id,file_id) VALUES($1,$2) ON CONFLICT(connection_id,file_id) DO UPDATE SET removed_at=clock_timestamp()")
+                    .bind(id).bind(&change.file_id).execute(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
+            }
+            if let Some(file) = change.file.as_ref() {
+                if let Some(name) = file.name.as_deref() {
+                    if let Some(indexed) = drive_index_file(
+                        &change.file_id,
+                        name,
+                        file.size.as_deref(),
+                        file.modified_time.as_deref(),
+                        removed,
+                    ) {
+                        changes.push(indexed);
+                    }
+                }
+            }
+        }
+        if let Some(next) = page.next_page_token {
+            current_token = next;
+            continue;
+        }
+        final_cursor = page_start;
+        break;
     }
-    let changes: DriveChangesResponse = changes_response
-        .json()
-        .await
-        .map_err(|_| AuthError::Unavailable)?;
-    let count = i64::try_from(changes.changes.len()).map_err(|_| AuthError::Unavailable)?;
-    let next_page = changes.next_page_token.clone();
-    let new_start = changes.new_start_page_token.clone();
-    let result = sqlx::query("UPDATE media_source_connections SET drive_page_token=$3,drive_sync_cursor=$4,status='online',last_error_code=NULL,updated_at=clock_timestamp() WHERE id=$1 AND server_id=$2")
-        .bind(id).bind(context.server_id).bind(next_page).bind(new_start.clone()).execute(&state.pool).await.map_err(|_| AuthError::Unavailable)?;
-    if result.rows_affected() != 1 {
-        return Err(AuthError::Forbidden);
+    let Some(final_cursor) = final_cursor else {
+        return Err(AuthError::RateLimited);
+    };
+    let files_seen = changes.len();
+    if is_initial_sync {
+        let mut full_files = Vec::<DriveIndexFile>::new();
+        let mut files_cursor = None::<String>;
+        for _ in 0..100 {
+            let mut request = client.get("https://www.googleapis.com/drive/v3/files").bearer_auth(&refreshed.access_token).query(&[("pageSize","1000"),("q","trashed=false"),("fields","nextPageToken,incompleteSearch,files(id,name,mimeType,size,modifiedTime,trashed)"),("supportsAllDrives","true"),("includeItemsFromAllDrives","true")]);
+            if let Some(cursor) = files_cursor.as_deref() {
+                request = request.query(&[("pageToken", cursor)]);
+            }
+            let response = request.send().await.map_err(|_| AuthError::Unavailable)?;
+            if !response.status().is_success() {
+                return Err(AuthError::Unavailable);
+            }
+            let page: DriveFilesResponse =
+                response.json().await.map_err(|_| AuthError::Unavailable)?;
+            if page.incomplete_search == Some(true) {
+                return Err(AuthError::Unavailable);
+            }
+            for file in page.files {
+                if file.trashed != Some(true) {
+                    if let Some(indexed) = drive_index_file(
+                        &file.id,
+                        &file.name,
+                        file.size.as_deref(),
+                        file.modified_time.as_deref(),
+                        false,
+                    ) {
+                        full_files.push(indexed);
+                    }
+                }
+            }
+            files_cursor = page.next_page_token;
+            if files_cursor.is_none() {
+                break;
+            }
+        }
+        if files_cursor.is_some() {
+            return Err(AuthError::RateLimited);
+        }
+        changes = full_files;
     }
+    let source_id: Uuid = sqlx::query_scalar("INSERT INTO media_sources(id,server_id,root_path,canonical_root,connection_id,status) VALUES($1,$2,$3,$3,$4,'online') ON CONFLICT(server_id,canonical_root) DO UPDATE SET connection_id=EXCLUDED.connection_id,status='online',updated_at=clock_timestamp() RETURNING id")
+        .bind(Uuid::new_v4()).bind(context.server_id).bind(format!("drive://{id}")).bind(id).fetch_one(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
+    persist_drive_files(&state.pool, context.server_id, id, source_id, &changes).await?;
+    sqlx::query("UPDATE media_source_connections SET drive_page_token=NULL,drive_sync_cursor=$3,status='online',last_error_code=NULL,updated_at=clock_timestamp() WHERE id=$1 AND server_id=$2")
+        .bind(id).bind(context.server_id).bind(&final_cursor).execute(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
     let _ = (refreshed.expires_in, refreshed.refresh_token);
-    Ok((StatusCode::OK, Json(json!({"ConnectionId":id,"Status":"online","Changed":count,"HasNextPage":changes.next_page_token.is_some(),"HasStartPageToken":new_start.is_some()}))).into_response())
+    Ok((StatusCode::OK,Json(json!({"ConnectionId":id,"Status":"online","ChangeCount":changes.len(),"DriveFilesSeen":files_seen,"DriveFilesComplete":true,"CursorUpdated":true}))).into_response())
 }
 
 async fn probe_connection(

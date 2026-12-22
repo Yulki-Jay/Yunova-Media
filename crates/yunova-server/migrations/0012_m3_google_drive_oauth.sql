@@ -11,3 +11,18 @@ ALTER TABLE media_source_connections
 
 ALTER TABLE media_source_connections
     ADD COLUMN client_secret_ciphertext TEXT CHECK (client_secret_ciphertext IS NULL OR length(client_secret_ciphertext) <= 16384);
+
+
+CREATE TABLE drive_change_cursors (
+    connection_id UUID PRIMARY KEY REFERENCES media_source_connections(id) ON DELETE CASCADE,
+    server_id UUID NOT NULL REFERENCES servers(id),
+    page_token TEXT NOT NULL CHECK (length(page_token) BETWEEN 1 AND 4096),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE drive_change_tombstones (
+    connection_id UUID NOT NULL REFERENCES media_source_connections(id) ON DELETE CASCADE,
+    file_id TEXT NOT NULL CHECK (length(file_id) BETWEEN 1 AND 512),
+    removed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(connection_id,file_id)
+);
