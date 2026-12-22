@@ -59,3 +59,7 @@ PostgreSQL custom archive 备份和显式确认恢复入口见 [`backup-restore.
 ## TMDB 元数据与 artwork
 
 设置 `YUNOVA_TMDB_READ_ACCESS_TOKEN` 后，metadata worker 可通过 TMDB API 读取匹配结果；未设置时仅使用本地文件名提取结果。TMDB 返回的 poster/backdrop provider path 在作品详情中拼接到 TMDB image endpoint，并使用浏览器 lazy loading，不会下载图片到服务端缓存。使用前须按 TMDB 当前 terms/FAQ 完成署名和授权核对；商业产品需要先取得 TMDB 商业许可。该 provider 没有取代用户元数据锁定和管理员纠错入口。
+
+## 多架构镜像
+
+Buildx `linux/amd64,linux/arm64` OCI 构建和显式 registry 发布入口见 [`images.md`](images.md)。默认只输出本地 archive，不发布镜像；`--push` 另需交互确认。

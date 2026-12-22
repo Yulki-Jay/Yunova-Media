@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() { echo "用法：scripts/yunova-image-build IMAGE:TAG [--push]" >&2; exit 2; }
+[[ $# -ge 1 && $# -le 2 ]] || usage
+image=$1
+mode=${2:-}
+[[ "$image" == ghcr.io/Yulki-Jay/*:* || "$image" == ghcr.io/yulki-jay/*:* ]] || { echo "镜像必须位于已确认的项目 ghcr.io/Yulki-Jay 命名空间并带不可变版本 tag" >&2; exit 2; }
+[[ -z "$mode" || "$mode" == --push ]] || usage
+: "${YUNOVA_BUILDX_BUILDER:=yunova-multiarch}"
+docker buildx inspect "$YUNOVA_BUILDX_BUILDER" >/dev/null 2>&1 || docker buildx create --driver docker-container --name "$YUNOVA_BUILDX_BUILDER"
+if [[ "$mode" == --push ]]; then
+  printf '将构建并发布 linux/amd64 与 linux/arm64 到 %s。输入 PUBLISH-YUNOVA 确认：' "$image" >&2
+  IFS= read -r confirmation
+  [[ "$confirmation" == PUBLISH-YUNOVA ]] || { echo "已取消发布" >&2; exit 1; }
+  docker buildx build --builder "$YUNOVA_BUILDX_BUILDER" --platform linux/amd64,linux/arm64 --tag "$image" --push .
+  docker buildx imagetools inspect "$image"
+else
+  docker buildx build --builder "$YUNOVA_BUILDX_BUILDER" --platform linux/amd64,linux/arm64 --tag "$image" --output=type=oci,dest=yunova-multiarch.oci .
+  echo "已输出 yunova-multiarch.oci；未发布任何镜像。"
+fi
