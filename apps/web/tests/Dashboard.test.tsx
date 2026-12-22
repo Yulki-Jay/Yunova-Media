@@ -16,6 +16,7 @@ describe("Dashboard", () => {
       const url = new URL(raw.startsWith("http") ? raw : `http://localhost${raw}`, "http://localhost");
       requested.push(`${url.pathname}${url.search}`);
       if (url.pathname.endsWith("/api/v1/media/sources")) return new Response(JSON.stringify([]));
+      if (url.pathname.endsWith("/api/v1/media/collections")) return new Response(JSON.stringify([]));
       if (url.pathname.endsWith("/api/v1/media/items/movie-1")) return new Response(JSON.stringify({
         Item: { Id: "movie-1", Title: "Movie detail", MediaType: "video" },
         Versions: [

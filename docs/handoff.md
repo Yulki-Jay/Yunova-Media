@@ -25,10 +25,10 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 
 ### YM-011 Web 增量（2026-12-21）
 
-- Catalog 已使用 `StartIndex/Limit` 分页、中文搜索、总数/页码和可恢复错误；作品详情展示服务端版本并禁用 missing 版本、可选择 available 视频版本；搜索、上一页/下一页 query key 包含当前 token。退出会清 Query cache 并卸载旧 Dashboard。
+- Catalog 已使用 `StartIndex/Limit` 分页、中文搜索、总数/页码和可恢复错误；作品详情展示服务端版本并禁用 missing 版本、可选择 available 视频版本；Web 已接入 M3 动态栏目创建/列出/删除的基础编辑器；搜索、上一页/下一页 query key 包含当前 token。退出会清 Query cache 并卸载旧 Dashboard。
 - 作品卡片打开 `/api/v1/media/items/{id}` 详情，按实际 `media_versions` 提供 source-relative video 版本、大小、probe status 和 missing 状态；只有 available 视频可启播。subtitle 文件独立索引，尚未自动关联 item，因此当前详情不擅自显示字幕版本/声称可切字幕。
 - 播放进度请求串行化以保持 sequence 有序；显式关闭发送 terminal `stopped` check-in 并等待结果，失败时 stop endpoint 兜底；会话创建 race 在卸载后会停止迟到会话。浏览器起播、真实 seek 和字幕仍未验证。
-- 验证：`npm --workspace apps/web test` 6/6、严格 TypeScript/Vite build 通过；`project_docs.py --check --base origin/main` 通过。
+- 验证：`npm --workspace apps/web test` 7/7、严格 TypeScript/Vite build 通过；`project_docs.py --check --base origin/main` 通过。
 
 ### M3 开发起步（2026-12-22）
 

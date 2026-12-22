@@ -2,6 +2,7 @@ export type Source = { Id: string; RootPath: string; CanonicalRoot: string; Stat
 export type ScanStatus = { Id: string; SourceId: string; Generation: number; Status: string; FilesSeen: number; FilesChanged: number; FilesMissing: number; TaskStatus?: string; Attempts?: number; LastError?: string | null };
 export type MediaItem = { Id: string; Title: string; MediaType: string; VersionId: string; FileKind: string; VersionStatus: string; ProbeStatus: string };
 export type ItemPage = { Items: MediaItem[]; TotalRecordCount: number; StartIndex: number };
+export type MediaCollection = { Id: string; Name: string; Definition: Record<string, unknown>; CreatedAt?: string; UpdatedAt?: string };
 export type MediaVersion = {
   Id: string;
   ItemId: string | null;
@@ -42,6 +43,15 @@ export class YunovaApi {
   addSource(token: string, rootPath: string) { return this.request<Source>("/api/v1/media/sources", { method: "POST", headers: { "X-Emby-Token": token }, body: JSON.stringify({ RootPath: rootPath }) }); }
   startScan(token: string, sourceId: string) { return this.request<{ ScanId: string; TaskId: string; Status: string }>(`/api/v1/media/sources/${sourceId}/scan`, { method: "POST", headers: { "X-Emby-Token": token } }); }
   scanStatus(token: string, sourceId: string) { return this.request<ScanStatus[]>(`/api/v1/media/sources/${sourceId}/scan-status`, { headers: { "X-Emby-Token": token } }); }
+  collections(token: string) { return this.request<MediaCollection[]>("/api/v1/media/collections", { headers: { "X-Emby-Token": token } }); }
+  createCollection(token: string, name: string, definition: Record<string, unknown>) {
+    return this.request<MediaCollection>("/api/v1/media/collections", { method: "POST", headers: { "X-Emby-Token": token }, body: JSON.stringify({ Name: name, Definition: definition }) });
+  }
+  deleteCollection(token: string, id: string) { return this.request<void>(`/api/v1/media/collections/${encodeURIComponent(id)}`, { method: "DELETE", headers: { "X-Emby-Token": token } }); }
+  collectionItems(token: string, id: string, startIndex = 0, limit = 50) {
+    const params = new URLSearchParams({ StartIndex: String(Math.max(0, Math.floor(startIndex))), Limit: String(Math.max(1, Math.min(100, Math.floor(limit)))) });
+    return this.request<ItemPage>(`/api/v1/media/collections/${encodeURIComponent(id)}/items?${params}`, { headers: { "X-Emby-Token": token } });
+  }
   item(token: string, itemId: string) {
     return this.request<ItemDetail>(`/api/v1/media/items/${encodeURIComponent(itemId)}`, { headers: { "X-Emby-Token": token } });
   }

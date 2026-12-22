@@ -16,6 +16,11 @@ export function Dashboard({ token, logout }: Props) {
   const [page, setPage] = useState(0);
   const [sourceError, setSourceError] = useState("");
   const [addingSource, setAddingSource] = useState(false);
+  const [collectionName, setCollectionName] = useState("");
+  const [collectionTitleExclusion, setCollectionTitleExclusion] = useState("");
+  const [collectionUnwatched, setCollectionUnwatched] = useState(true);
+  const [collectionError, setCollectionError] = useState("");
+  const collections = useQuery({ queryKey: ["collections", token], queryFn: () => api.collections(token) });
   const sources = useQuery({ queryKey: ["sources", token], queryFn: () => api.sources(token) });
   const queryClient = useQueryClient();
 
@@ -80,6 +85,19 @@ export function Dashboard({ token, logout }: Props) {
           {sources.data?.map(source => <SourceRow key={source.Id} token={token} source={source} />)}
           {sources.data?.length === 0 && <p className="muted">还没有片源。</p>}
         </article>
+      </section>
+      <section className="card collections">
+        <div className="catalog-head"><div><p className="eyebrow">SMART COLLECTIONS</p><h2>动态栏目</h2></div><span className="muted">M3</span></div>
+        <form className="collection-form" onSubmit={async event => { event.preventDefault(); setCollectionError(""); try { await api.createCollection(token, collectionName, { unwatchedOnly: collectionUnwatched, ...(collectionTitleExclusion ? { excludeTitle: collectionTitleExclusion } : {}) }); setCollectionName(""); setCollectionTitleExclusion(""); await queryClient.invalidateQueries({ queryKey: ["collections", token] }); } catch (cause) { setCollectionError(cause instanceof ApiError ? cause.message : "保存动态栏目失败"); } }}>
+          <input required value={collectionName} onChange={event => setCollectionName(event.target.value)} placeholder="栏目名称" aria-label="动态栏目名称" />
+          <input value={collectionTitleExclusion} onChange={event => setCollectionTitleExclusion(event.target.value)} placeholder="排除标题（可选）" aria-label="排除标题" />
+          <label className="check"><input type="checkbox" checked={collectionUnwatched} onChange={event => setCollectionUnwatched(event.target.checked)} />只显示未看完</label>
+          <button type="submit">保存栏目</button>
+        </form>
+        {collectionError && <p className="error" role="alert">{collectionError}</p>}
+        {collections.isLoading && <p className="muted">加载栏目…</p>}
+        {collections.error && <p className="error" role="alert">无法加载动态栏目。<button className="ghost" onClick={() => void collections.refetch()}>重试</button></p>}
+        <div className="collection-list">{(collections.data ?? []).map(collection => <div className="collection-row" key={collection.Id}><strong>{collection.Name}</strong><small>{collection.Definition.unwatchedOnly ? "未看完" : "全部"}{typeof collection.Definition.excludeTitle === "string" ? ` · 排除 ${collection.Definition.excludeTitle}` : ""}</small><button className="ghost" onClick={async () => { await api.deleteCollection(token, collection.Id); await queryClient.invalidateQueries({ queryKey: ["collections", token] }); }}>删除</button></div>)}</div>
       </section>
       <section className="card catalog">
         <div className="catalog-head">
