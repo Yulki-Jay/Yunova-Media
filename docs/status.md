@@ -23,3 +23,4 @@
 | [YM-019](features/YM-019.md) | Emby 收藏写入 UserData 响应 | 待验证 | 主会话 | 2026-12-23 |
 | [YM-020](features/YM-020.md) | Emby Items 筛选计数与真实 UserData | 待验证 | 主会话 | 2026-12-23 |
 | [YM-021](features/YM-021.md) | Emby 用户续播列表 | 待验证 | 主会话 | 2026-12-23 |
+| [YM-022](features/YM-022.md) | Emby 用户最近入库列表 | 待验证 | 主会话 | 2026-12-23 |

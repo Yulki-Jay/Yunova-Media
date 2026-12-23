@@ -54058,18 +54058,18 @@
       "documentation_gaps": [
         "引用的响应/请求体须结合 components 核对；不自动展开"
       ],
-      "environment": null,
-      "evidence": null,
+      "environment": "cargo check only; no target Emby connection",
+      "evidence": "Single SQL query deduplicates item versions, orders by created_at, and supports Limit, Include/ExcludeItemTypes, IsPlayed, and EnableUserData.",
       "formats": [
         "application/json",
         "application/xml"
       ],
-      "implementation": null,
+      "implementation": "crates/yunova-server/src/media.rs::emby_user_latest_items",
       "method": "GET",
-      "negative_test": null,
+      "negative_test": "Rejects cross-user and malformed item type filters; folder hierarchy remains unsupported",
       "operationId": "getUsersByUseridItemsLatest",
       "path": "/Users/{UserId}/Items/Latest",
-      "positive_test": null,
+      "positive_test": "Reads latest distinct available video items with user state; compile-only verification",
       "schema_refs": [
         "#/components/responses/400",
         "#/components/responses/401",
@@ -54260,8 +54260,8 @@
       "source_path_item": {
         "summary": "Gets latest media"
       },
-      "status": "未实现",
-      "ym": null
+      "status": "候选实现（目标版本待核验）",
+      "ym": "YM-022"
     },
     "GET /Users/{UserId}/Items/Resume": {
       "conditions": "静态种子；权限、授权、插件、平台及参数组合待目标实例核对",

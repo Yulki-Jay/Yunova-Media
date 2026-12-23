@@ -222,9 +222,10 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/v1/media/items/{id}/merge", post(merge_items))
         .route("/Items/{Id}", get(emby_get_item))
+        .route("/Users/{UserId}/Items/Latest", get(emby_user_latest_items))
+        .route("/Users/{UserId}/Items/Resume", get(emby_user_resume_items))
         .route("/Users/{UserId}/Items", get(emby_user_list_items))
         .route("/Users/{UserId}/Items/{Id}", get(emby_user_item))
-        .route("/Users/{UserId}/Items/Resume", get(emby_user_resume_items))
         .route("/Items", get(emby_list_items))
         .route("/Items/Counts", get(emby_item_counts))
         .route(
@@ -487,6 +488,17 @@ struct EmbyItemsQuery {
     years: Option<String>,
 }
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "PascalCase")]
+struct EmbyLatestItemsQuery {
+    limit: Option<i64>,
+    parent_id: Option<String>,
+    include_item_types: Option<String>,
+    exclude_item_types: Option<String>,
+    is_played: Option<bool>,
+    enable_user_data: Option<bool>,
+}
+
 fn check_emby_user(context: &AuthContext, requested: Option<Uuid>) -> Result<(), AuthError> {
     if requested.is_some_and(|user_id| user_id != context.user_id) {
         return Err(AuthError::Forbidden);
@@ -622,6 +634,122 @@ async fn emby_user_list_items(
 ) -> Result<Response, AuthError> {
     context.require_user(user_id)?;
     emby_list_items(State(state), context, Query(query)).await
+}
+
+async fn emby_user_latest_items(
+    State(state): State<AppState>,
+    context: AuthContext,
+    AxumPath(user_id): AxumPath<Uuid>,
+    Query(query): Query<EmbyLatestItemsQuery>,
+) -> Result<Response, AuthError> {
+    context.require_user(user_id)?;
+    let limit = query.limit.unwrap_or(20).clamp(1, 100);
+    if query
+        .parent_id
+        .as_deref()
+        .is_some_and(|parent_id| !parent_id.is_empty())
+    {
+        // Folder hierarchy is not present in the current media model.
+        return Ok(response(json!([]), StatusCode::OK));
+    }
+    let include_types = query
+        .include_item_types
+        .as_deref()
+        .map(parse_emby_csv)
+        .transpose()?;
+    let exclude_types = query
+        .exclude_item_types
+        .as_deref()
+        .map(parse_emby_csv)
+        .transpose()?;
+    let rows: Vec<(
+        Uuid,
+        String,
+        Option<i32>,
+        Option<f64>,
+        Option<String>,
+        Vec<String>,
+        Vec<String>,
+        time::OffsetDateTime,
+        bool,
+        i32,
+        Option<time::OffsetDateTime>,
+        i64,
+        i64,
+        bool,
+    )> = sqlx::query_as(
+        r#"WITH latest AS (
+               SELECT DISTINCT ON (i.id)
+                      i.id,i.title,i.release_year,i.community_rating,i.overview,
+                      i.genres,i.actor_names,i.created_at,
+                      COALESCE(d.played,FALSE) AS played,
+                      COALESCE(d.play_count,0) AS play_count,
+                      d.last_played_at,
+                      COALESCE(p.position_ms,0) AS position_ms,
+                      COALESCE(p.duration_ms,0) AS duration_ms,
+                      EXISTS(SELECT 1 FROM user_favorites f
+                             WHERE f.server_id=i.server_id AND f.user_id=$2 AND f.item_id=i.id) AS is_favorite
+               FROM media_items i
+               JOIN media_versions v ON v.item_id=i.id
+               JOIN media_sources s ON s.id=v.source_id AND s.server_id=i.server_id
+               LEFT JOIN user_item_data d ON d.server_id=i.server_id AND d.user_id=$2 AND d.item_id=i.id
+               LEFT JOIN playback_progress p ON p.server_id=i.server_id AND p.user_id=$2 AND p.item_id=i.id
+               WHERE i.server_id=$1 AND s.status='online' AND v.status='available' AND v.file_kind='video'
+                 AND ($3::text[] IS NULL OR i.media_type=ANY($3))
+                 AND ($4::text[] IS NULL OR NOT i.media_type=ANY($4))
+                 AND ($5::boolean IS NULL OR COALESCE(d.played,FALSE)=$5)
+               ORDER BY i.id,v.updated_at DESC,v.id
+           )
+           SELECT id,title,release_year,community_rating,overview,genres,actor_names,created_at,
+                  played,play_count,last_played_at,position_ms,duration_ms,is_favorite
+           FROM latest
+           ORDER BY created_at DESC,id DESC
+           LIMIT $6"#,
+    )
+    .bind(context.server_id)
+    .bind(user_id)
+    .bind(&include_types)
+    .bind(&exclude_types)
+    .bind(query.is_played)
+    .bind(limit)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    let include_user_data = query.enable_user_data.unwrap_or(true);
+    let items = rows
+        .into_iter()
+        .map(|(id, name, year, rating, overview, genres, actors, created_at, played, play_count, last_played_at, position_ms, duration_ms, is_favorite)| {
+            let mut item = serde_json::Map::from_iter([
+                ("Id".into(), json!(id)),
+                ("Name".into(), json!(name)),
+                ("Type".into(), json!("Movie")),
+                ("ServerId".into(), json!(context.server_id)),
+                ("DateCreated".into(), json!(created_at)),
+                ("ProductionYear".into(), json!(year)),
+                ("CommunityRating".into(), json!(rating)),
+                ("Overview".into(), json!(overview)),
+                ("Genres".into(), json!(genres)),
+                ("People".into(), json!(actors.into_iter().map(|name| json!({"Name":name,"Type":"Actor"})).collect::<Vec<_>>())),
+            ]);
+            if include_user_data {
+                let last_played_date = last_played_at.map(|value| {
+                    value.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()
+                });
+                item.insert("UserData".into(), json!({
+                    "ItemId":id,
+                    "Key":id.to_string(),
+                    "IsFavorite":is_favorite,
+                    "Played":played,
+                    "PlayCount":play_count,
+                    "LastPlayedDate":last_played_date,
+                    "PlaybackPositionTicks":position_ms as i128 * 10_000,
+                    "PlayedPercentage":(duration_ms>0).then_some(position_ms as f64/duration_ms as f64*100.0),
+                }));
+            }
+            serde_json::Value::Object(item)
+        })
+        .collect::<Vec<_>>();
+    Ok(response(serde_json::Value::Array(items), StatusCode::OK))
 }
 
 async fn emby_user_resume_items(

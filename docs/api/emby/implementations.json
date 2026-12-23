@@ -224,5 +224,14 @@
     "negative_test": "Requires path UserId to match authenticated user; DB/HTTP integration pending",
     "environment": "cargo check only; no target Emby connection",
     "evidence": "Reuses shared Items filters, paging and batched per-item state; user path cannot read another user."
+  },
+  "GET /Users/{UserId}/Items/Latest": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-022",
+    "implementation": "crates/yunova-server/src/media.rs::emby_user_latest_items",
+    "positive_test": "Reads latest distinct available video items with user state; compile-only verification",
+    "negative_test": "Rejects cross-user and malformed item type filters; folder hierarchy remains unsupported",
+    "environment": "cargo check only; no target Emby connection",
+    "evidence": "Single SQL query deduplicates item versions, orders by created_at, and supports Limit, Include/ExcludeItemTypes, IsPlayed, and EnableUserData."
   }
 }

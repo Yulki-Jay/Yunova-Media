@@ -118,3 +118,8 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 ### M2 Resume list 接线（2026-12-23）
 
 - YM-021 的 `GET /Users/{UserId}/Items/Resume` 从当前用户 `playback_progress` 返回尚未完成、position > 0 的可用影片，采用 window count 做批量分页；支持基础 item types、Ids、favorite/played 和 `MinResumePct`/`MaxResumePct`，未实测 Emby 目标版本完整筛选语义。
+
+
+### M2 Emby Latest 列表（2026-12-23）
+
+- YM-022 新增 `GET /Users/{UserId}/Items/Latest` 候选路由，按 server/user 和在线可用视频获取最新 distinct items，接入 Limit、类型和 watched filters 与 EnableUserData；父级 folder hierarchy 仍缺失，所有真实 HTTP/Emby 验证待统一执行。
