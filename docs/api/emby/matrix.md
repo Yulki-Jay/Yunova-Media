@@ -2,7 +2,7 @@
 
 > 自动生成；执行 `python3 -I scripts/emby_contract.py rebuild` 重建，`python3 -I scripts/emby_contract.py check` 检查。不要手改生成文件。
 
-静态种子不是目标全量清单；447 项中 19 项有本地候选实现记录，其余未实现。候选状态不表示目标版本通过。YM-003 仅负责清单工具，不充当路由实现编号。条件性接口均保留，不因授权或环境缺失删除。
+静态种子不是目标全量清单；447 项中 20 项有本地候选实现记录，其余未实现。候选状态不表示目标版本通过。YM-003 仅负责清单工具，不充当路由实现编号。条件性接口均保留，不因授权或环境缺失删除。
 
 | method/path | operationId | 条件 | 实现 YM/位置 | 正向/异常测试 | 环境/证据 | 状态 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -391,7 +391,7 @@
 | GET /Users/{UserId}/GroupingOptions | getUsersByUseridGroupingoptions | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
 | GET /Users/{UserId}/Items | getUsersByUseridItems | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
 | GET /Users/{UserId}/Items/Latest | getUsersByUseridItemsLatest | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
-| GET /Users/{UserId}/Items/Resume | getUsersByUseridItemsResume | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
+| GET /Users/{UserId}/Items/Resume | getUsersByUseridItemsResume | 待目标实例核对 | YM-021 / crates/yunova-server/src/media.rs::emby_user_resume_items | cargo check passed; SQL returns current-user partial playback rows ordered by position, paginated with total window count; no integration run / Rejects cross-user, malformed UUID filters and Min/MaxResumePct outside 0–100 or min greater than max; no HTTP run | cargo check only; no target Emby connection / Scoped to server/user and online available video; Min/MaxResumePct and basic Include/ExcludeItemTypes, Ids, IsFavorite, IsPlayed filters. Parent/folder and remaining Emby parameters not covered. | 候选实现（目标版本待核验） |
 | GET /Users/{UserId}/Items/Root | getUsersByUseridItemsRoot | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
 | GET /Users/{UserId}/Items/{Id} | getUsersByUseridItemsById | 待目标实例核对 | YM-018 / crates/yunova-server/src/media.rs::emby_user_item | UserId-scoped BaseItemDto and UserData fields compiled; integration not run / cross-user, cross-server, missing item and unavailable media are rejected; integration pending | cargo check only; no target Emby connection / reuses media_items, user_item_data, playback_progress and user_favorites; builds PascalCase BaseItemDto/UserData candidate | 候选实现（目标版本待核验） |
 | GET /Users/{UserId}/Items/{Id}/Intros | getUsersByUseridItemsByIdIntros | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |

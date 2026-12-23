@@ -206,5 +206,14 @@
     "negative_test": "user scope, malformed UUID/type/year filters are guarded; database scenarios pending",
     "environment": "cargo check only; no target Emby connection",
     "evidence": "Total and unplayed counts derive from the same scoped/filter predicate as the list result."
+  },
+  "GET /Users/{UserId}/Items/Resume": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-021",
+    "implementation": "crates/yunova-server/src/media.rs::emby_user_resume_items",
+    "positive_test": "cargo check passed; SQL returns current-user partial playback rows ordered by position, paginated with total window count; no integration run",
+    "negative_test": "Rejects cross-user, malformed UUID filters and Min/MaxResumePct outside 0–100 or min greater than max; no HTTP run",
+    "environment": "cargo check only; no target Emby connection",
+    "evidence": "Scoped to server/user and online available video; Min/MaxResumePct and basic Include/ExcludeItemTypes, Ids, IsFavorite, IsPlayed filters. Parent/folder and remaining Emby parameters not covered."
   }
 }

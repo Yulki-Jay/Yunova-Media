@@ -223,6 +223,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/media/items/{id}/merge", post(merge_items))
         .route("/Items/{Id}", get(emby_get_item))
         .route("/Users/{UserId}/Items/{Id}", get(emby_user_item))
+        .route("/Users/{UserId}/Items/Resume", get(emby_user_resume_items))
         .route("/Items", get(emby_list_items))
         .route("/Items/Counts", get(emby_item_counts))
         .route(
@@ -479,6 +480,8 @@ struct EmbyItemsQuery {
     exclude_item_types: Option<String>,
     ids: Option<String>,
     is_favorite: Option<bool>,
+    min_resume_pct: Option<i32>,
+    max_resume_pct: Option<i32>,
     is_played: Option<bool>,
     years: Option<String>,
 }
@@ -608,6 +611,128 @@ async fn emby_filtered_items(
     .fetch_all(pool)
     .await
     .map_err(|_| AuthError::Unavailable)
+}
+
+async fn emby_user_resume_items(
+    State(state): State<AppState>,
+    context: AuthContext,
+    AxumPath(user_id): AxumPath<Uuid>,
+    Query(query): Query<EmbyItemsQuery>,
+) -> Result<Response, AuthError> {
+    context.require_user(user_id)?;
+    let start = query.start_index.unwrap_or(0).clamp(0, 10_000_000);
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    if query.parent_id.is_some() || query.recursive == Some(false) {
+        return Ok(response(
+            json!({"Items": [], "TotalRecordCount": 0, "StartIndex": start}),
+            StatusCode::OK,
+        ));
+    }
+    let include_types = query
+        .include_item_types
+        .as_deref()
+        .map(parse_emby_csv)
+        .transpose()?;
+    let exclude_types = query
+        .exclude_item_types
+        .as_deref()
+        .map(parse_emby_csv)
+        .transpose()?;
+    let ids = query.ids.as_deref().map(parse_emby_uuid_list).transpose()?;
+    if ids.as_ref().is_some_and(|ids| ids.is_empty()) {
+        return Err(AuthError::BadRequest);
+    }
+    let min_resume_pct = query.min_resume_pct.unwrap_or(0);
+    let max_resume_pct = query.max_resume_pct.unwrap_or(100);
+    if !(0..=100).contains(&min_resume_pct)
+        || !(0..=100).contains(&max_resume_pct)
+        || min_resume_pct > max_resume_pct
+    {
+        return Err(AuthError::BadRequest);
+    }
+    let rows: Vec<(
+        Uuid,
+        String,
+        Option<i32>,
+        Option<f64>,
+        Option<String>,
+        Vec<String>,
+        Vec<String>,
+        bool,
+        i64,
+        i64,
+        i64,
+    )> = sqlx::query_as(
+        r#"WITH resumed AS (
+               SELECT i.id,i.title,i.release_year,i.community_rating,i.overview,i.genres,i.actor_names,
+                      COALESCE(d.played,FALSE) AS played,
+                      COALESCE(p.position_ms,0) AS position_ms,
+                      COALESCE(p.duration_ms,0) AS duration_ms,
+                      COUNT(*) OVER () AS total,
+                      ROW_NUMBER() OVER (ORDER BY p.position_ms DESC,i.title,i.id) AS row_number
+               FROM media_items i
+               JOIN playback_progress p ON p.server_id=i.server_id AND p.user_id=$2 AND p.item_id=i.id
+               JOIN media_versions v ON v.item_id=i.id
+               JOIN media_sources s ON s.id=v.source_id AND s.server_id=i.server_id
+               LEFT JOIN user_item_data d ON d.server_id=i.server_id AND d.user_id=$2 AND d.item_id=i.id
+               LEFT JOIN user_favorites f ON f.server_id=i.server_id AND f.user_id=$2 AND f.item_id=i.id
+               WHERE i.server_id=$1 AND s.status='online' AND v.status='available' AND v.file_kind='video'
+                 AND p.position_ms>0 AND NOT p.completed
+                 AND (p.duration_ms=0 OR p.position_ms<p.duration_ms)
+                 AND (p.duration_ms=0 OR p.position_ms::DOUBLE PRECISION/p.duration_ms::DOUBLE PRECISION*100.0 BETWEEN $8::double precision AND $9::double precision)
+                 AND ($3::text[] IS NULL OR i.media_type=ANY($3))
+                 AND ($4::text[] IS NULL OR NOT i.media_type=ANY($4))
+                 AND ($5::uuid[] IS NULL OR i.id=ANY($5))
+                 AND ($6::boolean IS NULL OR COALESCE(f.item_id IS NOT NULL,FALSE)=$6)
+                 AND (NOT $7 OR COALESCE(d.played,FALSE)=FALSE)
+           )
+           SELECT id,title,release_year,community_rating,overview,genres,actor_names,played,position_ms,duration_ms,total
+           FROM resumed
+           WHERE row_number>$10 AND row_number<=$10+$11
+           ORDER BY row_number"#,
+    )
+    .bind(context.server_id)
+    .bind(user_id)
+    .bind(&include_types)
+    .bind(&exclude_types)
+    .bind(&ids)
+    .bind(query.is_favorite)
+    .bind(query.is_played.unwrap_or(false))
+    .bind(min_resume_pct)
+    .bind(max_resume_pct)
+    .bind(start)
+    .bind(limit)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    let total = rows.first().map_or(0, |row| row.10);
+    let items = rows
+        .into_iter()
+        .map(|(id, name, year, rating, overview, genres, actors, played, position_ms, duration_ms, _)| {
+            json!({
+                "Id": id,
+                "Name": name,
+                "Type": "Movie",
+                "ProductionYear": year,
+                "CommunityRating": rating,
+                "Overview": overview,
+                "Genres": genres,
+                "People": actors.into_iter().map(|name| json!({"Name": name, "Type": "Actor"})).collect::<Vec<_>>(),
+                "UserData": {
+                    "ItemId": id,
+                    "Key": id.to_string(),
+                    "IsFavorite": query.is_favorite.unwrap_or(false),
+                    "Played": played,
+                    "PlaybackPositionTicks": position_ms as i128 * 10_000,
+                    "PlayedPercentage": (duration_ms > 0).then_some(position_ms as f64 / duration_ms as f64 * 100.0),
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(response(
+        json!({"Items": items, "TotalRecordCount": total, "StartIndex": start}),
+        StatusCode::OK,
+    ))
 }
 
 async fn emby_list_items(

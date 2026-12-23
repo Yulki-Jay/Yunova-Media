@@ -108,3 +108,13 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 ### M2 Items UserData 列表修正（2026-12-23）
 
 - YM-020 修复 `GET /Items` 将 query filter 值错误复制给每个 item 的问题，并让 `/Items/Counts` 复用列表的 title/type/Ids/favorite/played/year 条件，`IsFavorite=false` 不再与省略过滤混淆。列表实际 per-user `UserData.IsFavorite`/`Played` 来自同批 SQL；真实 HTTP 组合和目标实例仍待后续验证。
+
+
+### M2 Emby Resume 列表（2026-12-23）
+
+- YM-021 新增 `GET /Users/{UserId}/Items/Resume` 候选适配器，从当前用户 `playback_progress` 选取未完成且有续播位置的 online/available video，按分页返回 BaseItemDto/UserData；Min/MaxResumePct 和常见 item filters 已接线，完整目标参数与真实实例待回归。
+
+
+### M2 Resume list 接线（2026-12-23）
+
+- YM-021 的 `GET /Users/{UserId}/Items/Resume` 从当前用户 `playback_progress` 返回尚未完成、position > 0 的可用影片，采用 window count 做批量分页；支持基础 item types、Ids、favorite/played 和 `MinResumePct`/`MaxResumePct`，未实测 Emby 目标版本完整筛选语义。
