@@ -98,3 +98,8 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 ### M2 Emby UserData 读取（2026-12-23）
 
 - YM-018 新增 `GET /Users/{UserId}/Items/{Id}` 候选适配器，按认证用户读取共享 item metadata 与自己的 favorite/watched/resume 数据；复用 `user_favorites`、`user_item_data`、`playback_progress`，无新 migration。目标 Emby 4.10.3.0 响应/ID 类型仍待真实实例核验。
+
+
+### M2 收藏 UserData 响应（2026-12-23）
+
+- YM-019 让 `POST/DELETE /Users/{UserId}/FavoriteItems/{Id}` 返回 `UserItemDataDto`，沿用既有收藏/观看/续播数据，并将收藏变化的 `UserDataChanged` 与收藏事务一并登记。目标 Emby response 差分尚未跑。

@@ -591,15 +591,14 @@ async fn update_favorite(
         .begin()
         .await
         .map_err(|_| AuthError::Unavailable)?;
-    let changed = if add {
+    if add {
         sqlx::query("INSERT INTO user_favorites(server_id,user_id,item_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
             .bind(context.server_id)
             .bind(context.user_id)
             .bind(item)
             .execute(&mut *transaction)
             .await
-            .map_err(|_| AuthError::Unavailable)?
-            .rows_affected() != 0
+            .map_err(|_| AuthError::Unavailable)?;
     } else {
         sqlx::query("DELETE FROM user_favorites WHERE server_id=$1 AND user_id=$2 AND item_id=$3")
             .bind(context.server_id)
@@ -607,30 +606,65 @@ async fn update_favorite(
             .bind(item)
             .execute(&mut *transaction)
             .await
-            .map_err(|_| AuthError::Unavailable)?
-            .rows_affected()
-            != 0
-    };
-    if changed {
-        if let Some(event) = crate::emby_ws::user_data_changed_event(
-            &mut transaction,
-            context.server_id,
-            context.user_id,
-            item,
-        )
-        .await
-        .map_err(|_| AuthError::Unavailable)?
-        {
-            crate::emby_ws::enqueue_user_data_changed(&mut transaction, context.server_id, event)
-                .await
-                .map_err(|_| AuthError::Unavailable)?;
-        }
+            .map_err(|_| AuthError::Unavailable)?;
+    }
+    let row: (bool, i32, Option<time::OffsetDateTime>, i64, Option<f64>) = sqlx::query_as(
+        "SELECT COALESCE(d.played,FALSE),COALESCE(d.play_count,0),d.last_played_at,COALESCE(p.position_ms,0),CASE WHEN COALESCE(p.duration_ms,0)>0 THEN LEAST(p.position_ms::DOUBLE PRECISION/p.duration_ms::DOUBLE PRECISION*100.0,100.0) ELSE NULL::DOUBLE PRECISION END FROM (SELECT $1::uuid AS server_id,$2::uuid AS user_id,$3::uuid AS item_id) x LEFT JOIN user_item_data d ON d.server_id=x.server_id AND d.user_id=x.user_id AND d.item_id=x.item_id LEFT JOIN playback_progress p ON p.server_id=x.server_id AND p.user_id=x.user_id AND p.item_id=x.item_id",
+    )
+    .bind(context.server_id)
+    .bind(context.user_id)
+    .bind(item)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    let is_favorite: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM user_favorites WHERE server_id=$1 AND user_id=$2 AND item_id=$3)",
+    )
+    .bind(context.server_id)
+    .bind(context.user_id)
+    .bind(item)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    let (played, play_count, last_played_at, position_ms, played_percentage) = row;
+    if let Some(event) = crate::emby_ws::user_data_changed_event(
+        &mut transaction,
+        context.server_id,
+        context.user_id,
+        item,
+    )
+    .await
+    .map_err(|_| AuthError::Unavailable)?
+    {
+        crate::emby_ws::enqueue_user_data_changed(&mut transaction, context.server_id, event)
+            .await
+            .map_err(|_| AuthError::Unavailable)?;
     }
     transaction
         .commit()
         .await
         .map_err(|_| AuthError::Unavailable)?;
-    Ok(StatusCode::NO_CONTENT.into_response())
+    let last_played_date = last_played_at.map(|value| {
+        value
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default()
+    });
+    Ok(response(
+        json!({
+            "ItemId": item,
+            "Key": item.to_string(),
+            "Played": played,
+            "PlayCount": play_count,
+            "LastPlayedDate": last_played_date,
+            "PlaybackPositionTicks": position_ms as i128 * 10_000,
+            "PlayedPercentage": played_percentage,
+            "IsFavorite": is_favorite,
+            "Rating": null,
+            "UnplayedItemCount": null,
+            "Likes": null,
+        }),
+        StatusCode::OK,
+    ))
 }
 
 async fn emby_mark_favorite(

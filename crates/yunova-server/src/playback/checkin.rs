@@ -959,6 +959,15 @@ async fn set_played(
             .map_err(|_| AuthError::Unavailable)?;
     }
     tx.commit().await.map_err(|_| AuthError::Unavailable)?;
+    let is_favorite: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM user_favorites WHERE server_id=$1 AND user_id=$2 AND item_id=$3)",
+    )
+    .bind(context.server_id)
+    .bind(user)
+    .bind(item)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
     let response = json!({
         "ItemId": item,
         "Played": data.played,
@@ -966,7 +975,10 @@ async fn set_played(
         "PlaybackPositionTicks": data.position_ticks,
         "LastPlayedDate": data.last_played_at.map(|value| value.format(&time::format_description::well_known::Rfc3339).unwrap_or_default()),
         "PlayedPercentage": data.played_percentage,
-        "IsFavorite": false,
+        "IsFavorite": is_favorite,
+        "Rating": null,
+        "UnplayedItemCount": null,
+        "Likes": null,
         "Key": item.to_string(),
     });
     Ok((StatusCode::OK, Json(response)).into_response())

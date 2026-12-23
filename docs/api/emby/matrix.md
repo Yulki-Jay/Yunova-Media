@@ -2,7 +2,7 @@
 
 > 自动生成；执行 `python3 -I scripts/emby_contract.py rebuild` 重建，`python3 -I scripts/emby_contract.py check` 检查。不要手改生成文件。
 
-静态种子不是目标全量清单；447 项中 15 项有本地候选实现记录，其余未实现。候选状态不表示目标版本通过。YM-003 仅负责清单工具，不充当路由实现编号。条件性接口均保留，不因授权或环境缺失删除。
+静态种子不是目标全量清单；447 项中 17 项有本地候选实现记录，其余未实现。候选状态不表示目标版本通过。YM-003 仅负责清单工具，不充当路由实现编号。条件性接口均保留，不因授权或环境缺失删除。
 
 | method/path | operationId | 条件 | 实现 YM/位置 | 正向/异常测试 | 环境/证据 | 状态 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -386,8 +386,8 @@
 | POST /Users/{Id}/Images/{Type}/{Index} | postUsersByIdImagesByTypeByIndex | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
 | POST /Users/{Id}/Password | postUsersByIdPassword | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
 | POST /Users/{Id}/Policy | postUsersByIdPolicy | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
-| DELETE /Users/{UserId}/FavoriteItems/{Id} | deleteUsersByUseridFavoriteitemsById | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
-| POST /Users/{UserId}/FavoriteItems/{Id} | postUsersByUseridFavoriteitemsById | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
+| DELETE /Users/{UserId}/FavoriteItems/{Id} | deleteUsersByUseridFavoriteitemsById | 待目标实例核对 | YM-019 / crates/yunova-server/src/media.rs::emby_unmark_favorite | Returns UserItemDataDto after user-scoped favorite update; integration pending / Rejects cross-user, cross-server, missing item and non-available video; integration pending | cargo check only; no target Emby connection / Reuses user_favorites/user_item_data/playback_progress and queues UserDataChanged in the same transaction | 候选实现（目标版本待核验） |
+| POST /Users/{UserId}/FavoriteItems/{Id} | postUsersByUseridFavoriteitemsById | 待目标实例核对 | YM-019 / crates/yunova-server/src/media.rs::emby_mark_favorite | Returns UserItemDataDto after user-scoped favorite update; integration pending / Rejects cross-user, cross-server, missing item and non-available video; integration pending | cargo check only; no target Emby connection / Reuses user_favorites/user_item_data/playback_progress and queues UserDataChanged in the same transaction | 候选实现（目标版本待核验） |
 | GET /Users/{UserId}/GroupingOptions | getUsersByUseridGroupingoptions | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
 | GET /Users/{UserId}/Items | getUsersByUseridItems | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
 | GET /Users/{UserId}/Items/Latest | getUsersByUseridItemsLatest | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |

@@ -170,5 +170,23 @@
     "negative_test": "cross-user, cross-server, missing item and unavailable media are rejected; integration pending",
     "environment": "cargo check only; no target Emby connection",
     "evidence": "reuses media_items, user_item_data, playback_progress and user_favorites; builds PascalCase BaseItemDto/UserData candidate"
+  },
+  "POST /Users/{UserId}/FavoriteItems/{Id}": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-019",
+    "implementation": "crates/yunova-server/src/media.rs::emby_mark_favorite",
+    "positive_test": "Returns UserItemDataDto after user-scoped favorite update; integration pending",
+    "negative_test": "Rejects cross-user, cross-server, missing item and non-available video; integration pending",
+    "environment": "cargo check only; no target Emby connection",
+    "evidence": "Reuses user_favorites/user_item_data/playback_progress and queues UserDataChanged in the same transaction"
+  },
+  "DELETE /Users/{UserId}/FavoriteItems/{Id}": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-019",
+    "implementation": "crates/yunova-server/src/media.rs::emby_unmark_favorite",
+    "positive_test": "Returns UserItemDataDto after user-scoped favorite update; integration pending",
+    "negative_test": "Rejects cross-user, cross-server, missing item and non-available video; integration pending",
+    "environment": "cargo check only; no target Emby connection",
+    "evidence": "Reuses user_favorites/user_item_data/playback_progress and queues UserDataChanged in the same transaction"
   }
 }
