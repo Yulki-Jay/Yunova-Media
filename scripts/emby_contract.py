@@ -75,7 +75,9 @@ def refs_in(value):
 def boundary(key, subject, direction):
     return {'key': key, 'subject': subject, 'direction': direction,
             'status': '未实现', 'verification': '待目标实例核对',
-            'evidence': None, 'complete': False}
+            'evidence': None, 'complete': False, 'ym': None,
+            'implementation': None, 'positive_test': None,
+            'negative_test': None, 'environment': None}
 
 
 def inventory(spec, source):
@@ -142,7 +144,26 @@ def inventory(spec, source):
     ws = [boundary('WS-CONNECT', '连接、认证、订阅与重连', '双向'),
           boundary('WS-ENVELOPE', 'MessageType/Data 信封与错误处理', '双向'),
           boundary('WS-EVENTS', '用户、片库、播放与会话事件（消息枚举未知）', '服务端→客户端'),
-          boundary('WS-COMMANDS', '播放与遥控命令（命令枚举未知）', '客户端→服务端')]
+          boundary('WS-COMMANDS', '播放与遥控命令（命令枚举未知）', '服务端→客户端')]
+    ws[0].update({'status': '候选实现（目标版本待核验）', 'ym': 'YM-017',
+                  'implementation': 'crates/yunova-server/src/emby_ws.rs::upgrade',
+                  'positive_test': 'cargo check 通过；WebSocket session/device/token 绑定代码已实现',
+                  'negative_test': '拒绝 deviceId/token/session 不匹配；集成场景待验证',
+                  'environment': '编译检查；未连接目标 Emby',
+                  'evidence': 'query api_key 与 deviceId 绑定当前登录 session；不代表真实客户端互通'})
+    ws[1].update({'status': '候选实现（目标版本待核验）', 'ym': 'YM-017',
+                  'implementation': 'crates/yunova-server/src/emby_ws.rs::Envelope',
+                  'positive_test': 'MessageType/Data PascalCase JSON envelope 编译通过；实际帧待验证',
+                  'negative_test': '消息大小上限 16 KiB；格式/帧异常断开',
+                  'environment': '编译检查；未连接目标 Emby',
+                  'evidence': '只按公开 WebSocket 文档实现 server-to-client envelope；完整事件枚举未知'})
+    ws[2].update({'status': '未实现', 'verification': '用户/库事件未实现；消息枚举未知'})
+    ws[3].update({'status': '候选实现（目标版本待核验）', 'ym': 'YM-017',
+                  'implementation': 'crates/yunova-server/src/playback/checkin.rs::enqueue_remote_command',
+                  'positive_test': 'Emby remote command/play/playstate HTTP handlers compile; no integration run',
+                  'negative_test': 'session/server/user/device scoping and capability checks in place; integration pending',
+                  'environment': '编译检查；未连接目标 Emby',
+                  'evidence': 'Play/Playstate/GeneralCommand are server-to-client; no ack/correlation protocol defined in public doc'})
     streaming = [boundary(key, text, 'HTTP 媒体传输') for key, text in (
         ('MEDIA-RANGE', 'Range/206/416、拖动与缓存头'),
         ('MEDIA-DIRECT', '直放、HEAD、Content-Type 与连接取消'),
@@ -171,7 +192,10 @@ def cell(value):
 def render(spec, source, implementations=None):
     m = inventory(spec, source)
     implementations = implementations or {}
+    websocket_keys = {'WS-CONNECT', 'WS-ENVELOPE', 'WS-EVENTS', 'WS-COMMANDS'}
     for key, record in implementations.items():
+        if key in websocket_keys:
+            continue
         if key not in m['operations']:
             raise ValueError(f'实现记录引用未知 HTTP 操作: {key}')
         if not isinstance(record, dict) or record.get('status') != '候选实现（目标版本待核验）':
@@ -180,8 +204,27 @@ def render(spec, source, implementations=None):
         if any(not isinstance(record.get(field), str) or not record[field].strip() for field in required):
             raise ValueError(f'实现记录缺少有效证据字段: {key}')
         m['operations'][key].update(record)
+    for index, key in enumerate(('WS-CONNECT', 'WS-ENVELOPE', 'WS-EVENTS', 'WS-COMMANDS')):
+        record = implementations.get(key)
+        if record is None:
+            continue
+        if not isinstance(record, dict) or record.get('status') not in ('候选实现（目标版本待核验）', '未实现'):
+            raise ValueError(f'WebSocket 实现记录状态无效: {key}')
+        if record['status'] == '候选实现（目标版本待核验）':
+            required = ('ym', 'implementation', 'positive_test', 'negative_test', 'environment', 'evidence')
+            if any(not isinstance(record.get(field), str) or not record[field].strip() for field in required):
+                raise ValueError(f'WebSocket 实现记录缺少有效证据字段: {key}')
+        for field in ('status', 'ym', 'implementation', 'positive_test', 'negative_test', 'environment', 'evidence', 'verification'):
+            if field in record:
+                m['websocket']['items'][index][field] = record[field]
     n = m['seed_http_count']
-    candidate_count = len(implementations)
+    candidate_count = sum(
+        1 for key, record in implementations.items()
+        if key not in websocket_keys and record.get('status') == '候选实现（目标版本待核验）'
+    )
+    ws_candidate_count = sum(
+        row['status'] == '候选实现（目标版本待核验）' for row in m['websocket']['items']
+    )
     preface = ('> 自动生成；执行 `python3 -I scripts/emby_contract.py rebuild` 重建，'
                '`python3 -I scripts/emby_contract.py check` 检查。不要手改生成文件。\n\n')
     matrix = '# Emby 逐项兼容矩阵\n\n' + preface
@@ -199,7 +242,13 @@ def render(spec, source, implementations=None):
     for title, section in [('WebSocket（非完整消息枚举）', 'websocket'), ('流媒体（非完整行为枚举）', 'streaming')]:
         matrix += f'\n## {title}\n\n| 标识 | 行为 | 方向 | 实现 YM/位置 | 正向/异常测试 | 环境/证据 | 状态 |\n| --- | --- | --- | --- | --- | --- | --- |\n'
         for row in m[section]['items']:
-            matrix += f'| {row["key"]} | {row["subject"]} | {row["direction"]} | 未分配 / 无 | 无 / 无 | 待目标实例核对 / 无 | 未实现 |\n'
+            if row['status'] == '候选实现（目标版本待核验）':
+                implementation = f"{row['ym']} / {row['implementation']}"
+                tests = f"{row['positive_test']} / {row['negative_test']}"
+                evidence = f"{row['environment']} / {row['evidence']}"
+            else:
+                implementation, tests, evidence = '未分配 / 无', '无 / 无', '待目标实例核对 / 无'
+            matrix += f"| {cell(row['key'])} | {cell(row['subject'])} | {cell(row['direction'])} | {cell(implementation)} | {cell(tests)} | {cell(evidence)} | {cell(row['status'])} |\n"
     diff = '# Emby 差异记录\n\n' + preface
     diff += (f'## 版本与证据边界\n\n- 种子声明版本：{cell(m["seed_version"])}；目标：{cell(m["target_version"])}。\n'
              '- 目标实例未提供，无法计算新增、删除、变更或真实行为差异；不是“零差异”。\n'
@@ -213,12 +262,12 @@ def render(spec, source, implementations=None):
             diff += f'| {cell(key)} | {cell("；".join(op["documentation_gaps"]))} |\n'
     acceptance = '# Emby 可重建验收报告\n\n' + preface
     acceptance += (f'- 采集日期：{source["collected_on"]}；来源：{source["url"]}\n'
-                   f'- 本地实现记录：静态种子 {n} 项中 {candidate_count} 项有本地候选实现和 PostgreSQL 18.7 测试；\n'
+                   f'- 本地实现记录：静态种子 {n} 项中 {candidate_count} 项有本地候选实现记录；\n'
                    f'- 原始快照：[openapi-4.1.1.0.json]({source["snapshot"]})；SHA256：`{source["sha256"]}`\n'
                    f'- 种子：{cell(m["seed_version"])}，{m["seed_path_count"]} paths / {n} HTTP 操作。仅是静态清单数量。\n'
                    f'- 目标：{cell(m["target_version"])}；目标 HTTP、事件/命令、流媒体总数均未知，完整性未确认。\n'
-                   f'- 本地候选实现及测试：{candidate_count} 项；目标 Emby 目标版本实测通过 0，目标通过率不计算。\n'
-                   '- WS：4 组待核对需求，实测通过 0，完整消息总数未知；流媒体：6 组待核对需求，实测通过 0，完整行为总数未知。组数不等同目标操作数。\n'
+                   f'- 本地候选实现记录：{candidate_count} 项；目标 Emby 目标版本实测通过 0，目标通过率不计算。\n'
+                   f'- WS：4 组待核对需求，其中候选实现记录 {ws_candidate_count} 组、目标版本实测通过 0，完整消息总数未知；流媒体：6 组待核对需求，实测通过 0，完整行为总数未知。组数不等同目标操作数。\n'
                    '- 兼容性验收：未通过 / 受阻；缺少目标实例差分、全量剩余操作实现与至少两款独立第三方客户端真实互通。\n'
                    '- 未运行目标契约、真实播放、性能或客户端测试；没有模拟通过率，也没有本次回归结论。\n'
                    '- 本报告只反映静态输入。工具本身的真实测试、基准与执行环境见 [YM-003](../../features/YM-003.md)。\n\n'

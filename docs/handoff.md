@@ -86,3 +86,10 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 ### M2 Emby 媒体读取候选（2026-12-22）
 
 - 新增 `GET /Items`、`GET /Items/Counts`、`GET /Items/{Id}` 候选 adapter：基于 server/user 隔离的已索引 video items 输出 Emby PascalCase DTO、分页、基本 Movie/search/year/played/favorite filters 与 counts；父级/季集树、全部 filters 和真实 4.10.3.0 行为仍待接续实现/核验。
+
+
+### M2 WebSocket 命令投递（2026-12-23）
+
+- YM-017 新增 `emby_remote_commands` 持久队列与 session/device/user/server 复合外键，旧 `playback_sessions` 单槽请求在迁移时转存并删除。远控 command、named command、message、play、playstate、system 现按静态 Emby envelope 持久入队并只对目标 session WebSocket claim/推送；最多 60 秒未送达过期、连接 delivery lease 可恢复；已送达/过期记录一天后按有界批次清理。
+- WebSocket query `deviceId` 必须匹配当前已认证 token/session 绑定设备；普通用户仅能控制自己的 session，server 内管理员可遥控本 server 的其他活动 session（控制用户需匹配目标 session）。Capabilities 写当前设备且字段限幅，未知入站消息忽略，每次命令 claim 都复核令牌/session 状态。Emby 官方文档没有 ack/correlation 协议，本地 `sent` 仅代表 socket send 成功，断线边界可能重复投递，未宣称客户端执行成功。
+- 已执行 `cargo fmt --all`、`cargo check --workspace --locked`、`git diff --check`；编译通过。按本轮研发优先要求未运行全量测试。数据库迁移实跑、HTTP/WS 集成、实际客户端和目标 Emby 4.10.3.0 均待后续统一验证。功能记录见 [YM-017](features/YM-017.md)。

@@ -76793,18 +76793,18 @@
       "documentation_gaps": [
         "引用的响应/请求体须结合 components 核对；不自动展开"
       ],
-      "environment": null,
-      "evidence": null,
+      "environment": "仅 cargo check --workspace --locked；集成验证按研发优先级暂缓",
+      "evidence": "session/user/device/server scoped queue；租约恢复、60 秒过期及已发送/过期记录保留 1 天后清理",
       "formats": [
         "application/json",
         "application/xml"
       ],
-      "implementation": null,
+      "implementation": "crates/yunova-server/src/playback/checkin.rs::remote_command",
       "method": "POST",
-      "negative_test": null,
+      "negative_test": "目标会话不存在、跨用户与未授权请求拒绝（待统一集成验证）",
       "operationId": "postSessionsByIdCommand",
       "path": "/Sessions/{Id}/Command",
-      "positive_test": null,
+      "positive_test": "命令写入 emby_remote_commands durable queue，WebSocket 按 Emby GeneralCommand envelope 投递（待统一集成验证）",
       "schema_refs": [
         "#/components/responses/400",
         "#/components/responses/401",
@@ -76881,8 +76881,8 @@
       "source_path_item": {
         "summary": "Issues a system command to a client"
       },
-      "status": "未实现",
-      "ym": null
+      "status": "候选实现（目标版本待核验）",
+      "ym": "YM-017"
     },
     "POST /Sessions/{Id}/Command/{Command}": {
       "conditions": "静态种子；权限、授权、插件、平台及参数组合待目标实例核对",
@@ -76890,15 +76890,15 @@
         "未声明媒体类型（不推定 JSON 或无响应体）",
         "引用的响应/请求体须结合 components 核对；不自动展开"
       ],
-      "environment": null,
-      "evidence": null,
+      "environment": "仅 cargo check --workspace --locked；集成验证按研发优先级暂缓",
+      "evidence": "通过 /embywebsocket 下发 MessageType=GeneralCommand",
       "formats": [],
-      "implementation": null,
+      "implementation": "crates/yunova-server/src/playback/checkin.rs::remote_named_command",
       "method": "POST",
-      "negative_test": null,
+      "negative_test": "拒绝畸形命令及非活动/越权 session（待统一集成验证）",
       "operationId": "postSessionsByIdCommandByCommand",
       "path": "/Sessions/{Id}/Command/{Command}",
-      "positive_test": null,
+      "positive_test": "命名 GeneralCommand 进入目标 session 队列（待统一集成验证）",
       "schema_refs": [
         "#/components/responses/400",
         "#/components/responses/401",
@@ -76968,8 +76968,8 @@
       "source_path_item": {
         "summary": "Issues a system command to a client"
       },
-      "status": "未实现",
-      "ym": null
+      "status": "候选实现（目标版本待核验）",
+      "ym": "YM-017"
     },
     "POST /Sessions/{Id}/Message": {
       "conditions": "静态种子；权限、授权、插件、平台及参数组合待目标实例核对",
@@ -76977,15 +76977,15 @@
         "未声明媒体类型（不推定 JSON 或无响应体）",
         "引用的响应/请求体须结合 components 核对；不自动展开"
       ],
-      "environment": null,
-      "evidence": null,
+      "environment": "仅 cargo check --workspace --locked；集成验证按研发优先级暂缓",
+      "evidence": "必填 Header/Text 映射为 DisplayMessage Arguments；可选 TimeoutMs；MessageType=GeneralCommand",
       "formats": [],
-      "implementation": null,
+      "implementation": "crates/yunova-server/src/playback/checkin.rs::remote_message",
       "method": "POST",
-      "negative_test": null,
+      "negative_test": "拒绝缺失/超长/非法参数（待统一集成验证）",
       "operationId": "postSessionsByIdMessage",
       "path": "/Sessions/{Id}/Message",
-      "positive_test": null,
+      "positive_test": "DisplayMessage 参数映射 Header/Text/TimeoutMs 并入队（待统一集成验证）",
       "schema_refs": [
         "#/components/responses/400",
         "#/components/responses/401",
@@ -77076,26 +77076,26 @@
       "source_path_item": {
         "summary": "Issues a command to a client to display a message to the user"
       },
-      "status": "未实现",
-      "ym": null
+      "status": "候选实现（目标版本待核验）",
+      "ym": "YM-017"
     },
     "POST /Sessions/{Id}/Playing": {
       "conditions": "静态种子；权限、授权、插件、平台及参数组合待目标实例核对",
       "documentation_gaps": [
         "引用的响应/请求体须结合 components 核对；不自动展开"
       ],
-      "environment": null,
-      "evidence": null,
+      "environment": "仅 cargo check --workspace --locked；集成验证按研发优先级暂缓",
+      "evidence": "远程目标为活动登录 session；播放项及 source 在当前 server 的在线可用版本内校验",
       "formats": [
         "application/json",
         "application/xml"
       ],
-      "implementation": null,
+      "implementation": "crates/yunova-server/src/playback/checkin.rs::remote_play",
       "method": "POST",
-      "negative_test": null,
+      "negative_test": "拒绝空/越权/不可用 item 与非法 play command（待统一集成验证）",
       "operationId": "postSessionsByIdPlaying",
       "path": "/Sessions/{Id}/Playing",
-      "positive_test": null,
+      "positive_test": "Play item ids、开始 ticks、source 和 stream index 按 Emby 字段封装并入队（待统一集成验证）",
       "schema_refs": [
         "#/components/responses/400",
         "#/components/responses/401",
@@ -77215,26 +77215,26 @@
       "source_path_item": {
         "summary": "Instructs a session to play an item"
       },
-      "status": "未实现",
-      "ym": null
+      "status": "候选实现（目标版本待核验）",
+      "ym": "YM-017"
     },
     "POST /Sessions/{Id}/Playing/{Command}": {
       "conditions": "静态种子；权限、授权、插件、平台及参数组合待目标实例核对",
       "documentation_gaps": [
         "引用的响应/请求体须结合 components 核对；不自动展开"
       ],
-      "environment": null,
-      "evidence": null,
+      "environment": "仅 cargo check --workspace --locked；集成验证按研发优先级暂缓",
+      "evidence": "MessageType=Playstate；无客户端 ack/correlation 的官方文档依据",
       "formats": [
         "application/json",
         "application/xml"
       ],
-      "implementation": null,
+      "implementation": "crates/yunova-server/src/playback/checkin.rs::remote_playstate",
       "method": "POST",
-      "negative_test": null,
+      "negative_test": "拒绝路径与 body command 冲突、非法命令和负 seek ticks（待统一集成验证）",
       "operationId": "postSessionsByIdPlayingByCommand",
       "path": "/Sessions/{Id}/Playing/{Command}",
-      "positive_test": null,
+      "positive_test": "Playstate Command 与 SeekPositionTicks 按 Emby wire envelope 入队（待统一集成验证）",
       "schema_refs": [
         "#/components/responses/400",
         "#/components/responses/401",
@@ -77331,8 +77331,8 @@
       "source_path_item": {
         "summary": "Issues a playstate command to a client"
       },
-      "status": "未实现",
-      "ym": null
+      "status": "候选实现（目标版本待核验）",
+      "ym": "YM-017"
     },
     "POST /Sessions/{Id}/System/{Command}": {
       "conditions": "静态种子；权限、授权、插件、平台及参数组合待目标实例核对",
@@ -77340,15 +77340,15 @@
         "未声明媒体类型（不推定 JSON 或无响应体）",
         "引用的响应/请求体须结合 components 核对；不自动展开"
       ],
-      "environment": null,
-      "evidence": null,
+      "environment": "仅 cargo check --workspace --locked；集成验证按研发优先级暂缓",
+      "evidence": "按目标 session 投递，不再覆盖 playback_sessions 单槽字段",
       "formats": [],
-      "implementation": null,
+      "implementation": "crates/yunova-server/src/playback/checkin.rs::remote_system_command",
       "method": "POST",
-      "negative_test": null,
+      "negative_test": "拒绝畸形命令及非活动/越权 session（待统一集成验证）",
       "operationId": "postSessionsByIdSystemByCommand",
       "path": "/Sessions/{Id}/System/{Command}",
-      "positive_test": null,
+      "positive_test": "系统命令封装为 GeneralCommand 并进入目标 session 队列（待统一集成验证）",
       "schema_refs": [
         "#/components/responses/400",
         "#/components/responses/401",
@@ -77418,8 +77418,8 @@
       "source_path_item": {
         "summary": "Issues a system command to a client"
       },
-      "status": "未实现",
-      "ym": null
+      "status": "候选实现（目标版本待核验）",
+      "ym": "YM-017"
     },
     "POST /Sessions/{Id}/Users/{UserId}": {
       "conditions": "静态种子；权限、授权、插件、平台及参数组合待目标实例核对",
@@ -81359,56 +81359,86 @@
       {
         "complete": false,
         "direction": "HTTP 媒体传输",
+        "environment": null,
         "evidence": null,
+        "implementation": null,
         "key": "MEDIA-RANGE",
+        "negative_test": null,
+        "positive_test": null,
         "status": "未实现",
         "subject": "Range/206/416、拖动与缓存头",
-        "verification": "待目标实例核对"
+        "verification": "待目标实例核对",
+        "ym": null
       },
       {
         "complete": false,
         "direction": "HTTP 媒体传输",
+        "environment": null,
         "evidence": null,
+        "implementation": null,
         "key": "MEDIA-DIRECT",
+        "negative_test": null,
+        "positive_test": null,
         "status": "未实现",
         "subject": "直放、HEAD、Content-Type 与连接取消",
-        "verification": "待目标实例核对"
+        "verification": "待目标实例核对",
+        "ym": null
       },
       {
         "complete": false,
         "direction": "HTTP 媒体传输",
+        "environment": null,
         "evidence": null,
+        "implementation": null,
         "key": "MEDIA-REMUX",
+        "negative_test": null,
+        "positive_test": null,
         "status": "未实现",
         "subject": "重封装与音轨选择",
-        "verification": "待目标实例核对"
+        "verification": "待目标实例核对",
+        "ym": null
       },
       {
         "complete": false,
         "direction": "HTTP 媒体传输",
+        "environment": null,
         "evidence": null,
+        "implementation": null,
         "key": "MEDIA-TRANSCODE",
+        "negative_test": null,
+        "positive_test": null,
         "status": "未实现",
         "subject": "转码协商、失败回退与停止清理",
-        "verification": "待目标实例核对"
+        "verification": "待目标实例核对",
+        "ym": null
       },
       {
         "complete": false,
         "direction": "HTTP 媒体传输",
+        "environment": null,
         "evidence": null,
+        "implementation": null,
         "key": "MEDIA-HLS",
+        "negative_test": null,
+        "positive_test": null,
         "status": "未实现",
         "subject": "HLS 清单、分片、鉴权与时序",
-        "verification": "待目标实例核对"
+        "verification": "待目标实例核对",
+        "ym": null
       },
       {
         "complete": false,
         "direction": "HTTP 媒体传输",
+        "environment": null,
         "evidence": null,
+        "implementation": null,
         "key": "MEDIA-SUBTITLE",
+        "negative_test": null,
+        "positive_test": null,
         "status": "未实现",
         "subject": "字幕格式、时间戳、切换与编码",
-        "verification": "待目标实例核对"
+        "verification": "待目标实例核对",
+        "ym": null
       }
     ]
   },
@@ -81629,38 +81659,58 @@
       {
         "complete": false,
         "direction": "双向",
-        "evidence": null,
+        "environment": "编译检查；未连接目标 Emby",
+        "evidence": "query api_key 与 deviceId 绑定当前登录 session；不代表真实客户端互通",
+        "implementation": "crates/yunova-server/src/emby_ws.rs::upgrade",
         "key": "WS-CONNECT",
-        "status": "未实现",
+        "negative_test": "拒绝 deviceId/token/session 不匹配；集成场景待验证",
+        "positive_test": "cargo check 通过；WebSocket session/device/token 绑定代码已实现",
+        "status": "候选实现（目标版本待核验）",
         "subject": "连接、认证、订阅与重连",
-        "verification": "待目标实例核对"
+        "verification": "待目标实例核对",
+        "ym": "YM-017"
       },
       {
         "complete": false,
         "direction": "双向",
-        "evidence": null,
+        "environment": "编译检查；未连接目标 Emby",
+        "evidence": "只按公开 WebSocket 文档实现 server-to-client envelope；完整事件枚举未知",
+        "implementation": "crates/yunova-server/src/emby_ws.rs::Envelope",
         "key": "WS-ENVELOPE",
-        "status": "未实现",
+        "negative_test": "消息大小上限 16 KiB；格式/帧异常断开",
+        "positive_test": "MessageType/Data PascalCase JSON envelope 编译通过；实际帧待验证",
+        "status": "候选实现（目标版本待核验）",
         "subject": "MessageType/Data 信封与错误处理",
-        "verification": "待目标实例核对"
+        "verification": "待目标实例核对",
+        "ym": "YM-017"
       },
       {
         "complete": false,
         "direction": "服务端→客户端",
+        "environment": null,
         "evidence": null,
+        "implementation": null,
         "key": "WS-EVENTS",
+        "negative_test": null,
+        "positive_test": null,
         "status": "未实现",
         "subject": "用户、片库、播放与会话事件（消息枚举未知）",
-        "verification": "待目标实例核对"
+        "verification": "用户/库事件未实现；消息枚举未知",
+        "ym": null
       },
       {
         "complete": false,
-        "direction": "客户端→服务端",
-        "evidence": null,
+        "direction": "服务端→客户端",
+        "environment": "编译检查；未连接目标 Emby",
+        "evidence": "Play/Playstate/GeneralCommand are server-to-client; no ack/correlation protocol defined in public doc",
+        "implementation": "crates/yunova-server/src/playback/checkin.rs::enqueue_remote_command",
         "key": "WS-COMMANDS",
-        "status": "未实现",
+        "negative_test": "session/server/user/device scoping and capability checks in place; integration pending",
+        "positive_test": "Emby remote command/play/playstate HTTP handlers compile; no integration run",
+        "status": "候选实现（目标版本待核验）",
         "subject": "播放与遥控命令（命令枚举未知）",
-        "verification": "待目标实例核对"
+        "verification": "待目标实例核对",
+        "ym": "YM-017"
       }
     ],
     "source": "https://dev.emby.media/doc/restapi/Web-Socket.html"

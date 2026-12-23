@@ -70,5 +70,90 @@
     "negative_test": "crates/yunova-server/tests/playback_checkin.rs：未知和停止会话拒绝",
     "environment": "本地 PostgreSQL 18.7 集成测试",
     "evidence": "Ping 仅更新当前认证 server/user/device 的活跃会话"
+  },
+  "POST /Sessions/{Id}/Command": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-017",
+    "implementation": "crates/yunova-server/src/playback/checkin.rs::remote_command",
+    "positive_test": "命令写入 emby_remote_commands durable queue，WebSocket 按 Emby GeneralCommand envelope 投递（待统一集成验证）",
+    "negative_test": "目标会话不存在、跨用户与未授权请求拒绝（待统一集成验证）",
+    "environment": "仅 cargo check --workspace --locked；集成验证按研发优先级暂缓",
+    "evidence": "session/user/device/server scoped queue；租约恢复、60 秒过期及已发送/过期记录保留 1 天后清理"
+  },
+  "POST /Sessions/{Id}/Command/{Command}": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-017",
+    "implementation": "crates/yunova-server/src/playback/checkin.rs::remote_named_command",
+    "positive_test": "命名 GeneralCommand 进入目标 session 队列（待统一集成验证）",
+    "negative_test": "拒绝畸形命令及非活动/越权 session（待统一集成验证）",
+    "environment": "仅 cargo check --workspace --locked；集成验证按研发优先级暂缓",
+    "evidence": "通过 /embywebsocket 下发 MessageType=GeneralCommand"
+  },
+  "POST /Sessions/{Id}/Message": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-017",
+    "implementation": "crates/yunova-server/src/playback/checkin.rs::remote_message",
+    "positive_test": "DisplayMessage 参数映射 Header/Text/TimeoutMs 并入队（待统一集成验证）",
+    "negative_test": "拒绝缺失/超长/非法参数（待统一集成验证）",
+    "environment": "仅 cargo check --workspace --locked；集成验证按研发优先级暂缓",
+    "evidence": "必填 Header/Text 映射为 DisplayMessage Arguments；可选 TimeoutMs；MessageType=GeneralCommand"
+  },
+  "POST /Sessions/{Id}/Playing": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-017",
+    "implementation": "crates/yunova-server/src/playback/checkin.rs::remote_play",
+    "positive_test": "Play item ids、开始 ticks、source 和 stream index 按 Emby 字段封装并入队（待统一集成验证）",
+    "negative_test": "拒绝空/越权/不可用 item 与非法 play command（待统一集成验证）",
+    "environment": "仅 cargo check --workspace --locked；集成验证按研发优先级暂缓",
+    "evidence": "远程目标为活动登录 session；播放项及 source 在当前 server 的在线可用版本内校验"
+  },
+  "POST /Sessions/{Id}/Playing/{Command}": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-017",
+    "implementation": "crates/yunova-server/src/playback/checkin.rs::remote_playstate",
+    "positive_test": "Playstate Command 与 SeekPositionTicks 按 Emby wire envelope 入队（待统一集成验证）",
+    "negative_test": "拒绝路径与 body command 冲突、非法命令和负 seek ticks（待统一集成验证）",
+    "environment": "仅 cargo check --workspace --locked；集成验证按研发优先级暂缓",
+    "evidence": "MessageType=Playstate；无客户端 ack/correlation 的官方文档依据"
+  },
+  "POST /Sessions/{Id}/System/{Command}": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-017",
+    "implementation": "crates/yunova-server/src/playback/checkin.rs::remote_system_command",
+    "positive_test": "系统命令封装为 GeneralCommand 并进入目标 session 队列（待统一集成验证）",
+    "negative_test": "拒绝畸形命令及非活动/越权 session（待统一集成验证）",
+    "environment": "仅 cargo check --workspace --locked；集成验证按研发优先级暂缓",
+    "evidence": "按目标 session 投递，不再覆盖 playback_sessions 单槽字段"
+  },
+  "WS-CONNECT": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-017",
+    "implementation": "crates/yunova-server/src/emby_ws.rs::upgrade",
+    "positive_test": "cargo check 通过；WebSocket session/device/token 绑定代码已实现",
+    "negative_test": "拒绝 deviceId/token/session 不匹配；集成场景待验证",
+    "environment": "编译检查；未连接目标 Emby",
+    "evidence": "query api_key 与 deviceId 绑定当前登录 session；不代表真实客户端互通"
+  },
+  "WS-ENVELOPE": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-017",
+    "implementation": "crates/yunova-server/src/emby_ws.rs::Envelope",
+    "positive_test": "MessageType/Data PascalCase JSON envelope 编译通过；实际帧待验证",
+    "negative_test": "消息大小上限 16 KiB；格式/帧异常断开",
+    "environment": "编译检查；未连接目标 Emby",
+    "evidence": "只按公开 WebSocket 文档实现 server-to-client envelope；完整事件枚举未知"
+  },
+  "WS-EVENTS": {
+    "status": "未实现",
+    "verification": "用户/库事件未实现；消息枚举未知"
+  },
+  "WS-COMMANDS": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-017",
+    "implementation": "crates/yunova-server/src/playback/checkin.rs::enqueue_remote_command",
+    "positive_test": "Emby remote command/play/playstate HTTP handlers compile; no integration run",
+    "negative_test": "session/server/user/device scoping and capability checks in place; integration pending",
+    "environment": "编译检查；未连接目标 Emby",
+    "evidence": "Play/Playstate/GeneralCommand are server-to-client; no ack/correlation protocol defined in public doc"
   }
 }

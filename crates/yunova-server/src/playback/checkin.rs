@@ -5,13 +5,13 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{Path, Query, State, rejection::JsonRejection},
+    extract::{DefaultBodyLimit, Path, Query, State, rejection::JsonRejection},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::post,
 };
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 use sqlx::FromRow;
 use std::collections::HashMap;
 use time::{OffsetDateTime, format_description};
@@ -66,6 +66,11 @@ pub fn emby_routes() -> Router<AppState> {
             "/Sessions/Capabilities/Full",
             post(update_full_capabilities),
         )
+        .merge(remote_command_routes())
+}
+
+fn remote_command_routes() -> Router<AppState> {
+    Router::new()
         .route("/Sessions/{Id}/Command", post(remote_command))
         .route(
             "/Sessions/{Id}/Command/{Command}",
@@ -74,46 +79,23 @@ pub fn emby_routes() -> Router<AppState> {
         .route("/Sessions/{Id}/Message", post(remote_message))
         .route("/Sessions/{Id}/Playing", post(remote_play))
         .route("/Sessions/{Id}/Playing/{Command}", post(remote_playstate))
+        .route(
+            "/Sessions/{Id}/System/{Command}",
+            post(remote_system_command),
+        )
+        .layer(DefaultBodyLimit::max(16 * 1024))
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct CapabilityQuery {
+    #[serde(rename = "Id", alias = "id")]
     id: Option<String>,
     playable_media_types: Option<String>,
     supported_commands: Option<String>,
     supports_media_control: Option<bool>,
     supports_sync: Option<bool>,
     supports_persistent_identifier: Option<bool>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct RemoteCommandBody {
-    name: String,
-    arguments: Option<HashMap<String, String>>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-struct FullCapabilities {
-    playable_media_types: Option<Vec<String>>,
-    supported_commands: Option<Vec<String>>,
-    supports_media_control: Option<bool>,
-    supports_sync: Option<bool>,
-    supports_persistent_identifier: Option<bool>,
-}
-
-async fn device_in_server(
-    pool: &sqlx::PgPool,
-    context: &AuthContext,
-    session_id: &str,
-) -> Result<Uuid, AuthError> {
-    if session_id.is_empty() || session_id.len() > 256 {
-        return Err(AuthError::BadRequest);
-    }
-    sqlx::query_scalar("SELECT d.id FROM sessions s JOIN devices d ON d.id=s.device_id AND d.server_id=s.server_id WHERE s.id::text=$1 AND s.server_id=$2 AND ($3 OR s.user_id=$4) AND s.ended_at IS NULL")
-        .bind(session_id).bind(context.server_id).bind(context.is_admin).bind(context.user_id).fetch_optional(pool).await.map_err(|_|AuthError::Unavailable)?.ok_or(AuthError::Forbidden)
 }
 
 fn parse_csv(value: Option<&str>, max: usize) -> Result<Vec<String>, AuthError> {
@@ -141,16 +123,23 @@ async fn update_capabilities(
     Query(query): Query<CapabilityQuery>,
 ) -> Result<Response, AuthError> {
     let external = query.id.as_deref().ok_or(AuthError::BadRequest)?;
+    if external.is_empty() || external.len() > 256 || external.chars().any(char::is_control) {
+        return Err(AuthError::BadRequest);
+    }
     let device_id: Uuid =
-        sqlx::query_scalar("SELECT id FROM devices WHERE server_id=$1 AND device_id=$2")
+        sqlx::query_scalar("SELECT id FROM devices WHERE server_id=$1 AND device_id=$2 AND id=$3")
             .bind(context.server_id)
             .bind(external)
+            .bind(context.device_id)
             .fetch_optional(&state.pool)
             .await
             .map_err(|_| AuthError::Unavailable)?
             .ok_or(AuthError::Forbidden)?;
-    sqlx::query("UPDATE devices SET playable_media_types=$3,supported_commands=$4,supports_media_control=$5,supports_sync=$6,capabilities=jsonb_build_object('supportsPersistentIdentifier',$7) WHERE id=$1 AND server_id=$2")
+    let updated = sqlx::query("UPDATE devices SET playable_media_types=$3,supported_commands=$4,supports_media_control=$5,supports_sync=$6,capabilities=jsonb_build_object('supportsPersistentIdentifier',$7) WHERE id=$1 AND server_id=$2")
         .bind(device_id).bind(context.server_id).bind(parse_csv(query.playable_media_types.as_deref(),32)?).bind(parse_csv(query.supported_commands.as_deref(),128)?).bind(query.supports_media_control.unwrap_or(false)).bind(query.supports_sync.unwrap_or(false)).bind(query.supports_persistent_identifier.unwrap_or(false)).execute(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
+    if updated.rows_affected() != 1 {
+        return Err(AuthError::Forbidden);
+    }
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -162,13 +151,16 @@ async fn update_full_capabilities(
 ) -> Result<Response, AuthError> {
     let external = query
         .get("Id")
-        .filter(|value| !value.is_empty() && value.len() <= 256)
+        .filter(|value| {
+            !value.is_empty() && value.len() <= 256 && !value.chars().any(char::is_control)
+        })
         .ok_or(AuthError::BadRequest)?;
     let body = body.map_err(|_| AuthError::BadRequest)?.0;
     let device_id: Uuid =
-        sqlx::query_scalar("SELECT id FROM devices WHERE server_id=$1 AND device_id=$2")
+        sqlx::query_scalar("SELECT id FROM devices WHERE server_id=$1 AND device_id=$2 AND id=$3")
             .bind(context.server_id)
             .bind(external)
+            .bind(context.device_id)
             .fetch_optional(&state.pool)
             .await
             .map_err(|_| AuthError::Unavailable)?
@@ -177,15 +169,213 @@ async fn update_full_capabilities(
     let commands = body.supported_commands.unwrap_or_default();
     if media.len() > 32
         || commands.len() > 128
-        || media
-            .iter()
-            .chain(commands.iter())
-            .any(|value| value.len() > 128 || value.chars().any(char::is_control))
+        || media.iter().chain(commands.iter()).any(|value| {
+            value.is_empty() || value.len() > 128 || value.chars().any(char::is_control)
+        })
     {
         return Err(AuthError::BadRequest);
     }
-    sqlx::query("UPDATE devices SET playable_media_types=$3,supported_commands=$4,supports_media_control=$5,supports_sync=$6,capabilities=jsonb_build_object('supportsPersistentIdentifier',$7) WHERE id=$1 AND server_id=$2").bind(device_id).bind(context.server_id).bind(media).bind(commands).bind(body.supports_media_control.unwrap_or(false)).bind(body.supports_sync.unwrap_or(false)).bind(body.supports_persistent_identifier.unwrap_or(false)).execute(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
+    let updated = sqlx::query("UPDATE devices SET playable_media_types=$3,supported_commands=$4,supports_media_control=$5,supports_sync=$6,capabilities=jsonb_build_object('supportsPersistentIdentifier',$7) WHERE id=$1 AND server_id=$2")
+        .bind(device_id).bind(context.server_id).bind(media).bind(commands).bind(body.supports_media_control.unwrap_or(false)).bind(body.supports_sync.unwrap_or(false)).bind(body.supports_persistent_identifier.unwrap_or(false)).execute(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
+    if updated.rows_affected() != 1 {
+        return Err(AuthError::Forbidden);
+    }
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct RemoteCommandBody {
+    name: String,
+    controlling_user_id: Option<String>,
+    arguments: Option<HashMap<String, String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct PlaystateRequest {
+    command: String,
+    controlling_user_id: Option<String>,
+    seek_position_ticks: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct PlayRequest {
+    subtitle_stream_index: Option<i32>,
+    audio_stream_index: Option<i32>,
+    media_source_id: Option<String>,
+    start_index: Option<i32>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct FullCapabilities {
+    playable_media_types: Option<Vec<String>>,
+    supported_commands: Option<Vec<String>>,
+    supports_media_control: Option<bool>,
+    supports_sync: Option<bool>,
+    supports_persistent_identifier: Option<bool>,
+}
+
+#[derive(Debug, FromRow)]
+struct RemoteTarget {
+    session_id: Uuid,
+    user_id: Uuid,
+    device_id: Uuid,
+}
+
+async fn remote_target(
+    pool: &sqlx::PgPool,
+    context: &AuthContext,
+    external_session_id: &str,
+) -> Result<RemoteTarget, AuthError> {
+    if external_session_id.is_empty()
+        || external_session_id.len() > 64
+        || external_session_id.chars().any(char::is_control)
+    {
+        return Err(AuthError::BadRequest);
+    }
+    let session_id = Uuid::parse_str(external_session_id).map_err(|_| AuthError::BadRequest)?;
+    sqlx::query_as(
+        "SELECT s.id AS session_id,s.user_id,s.device_id FROM sessions s JOIN user_tokens t ON t.id=s.token_id AND t.server_id=s.server_id JOIN users u ON u.id=s.user_id AND u.server_id=s.server_id WHERE s.id=$1 AND s.server_id=$2 AND ($3 OR s.user_id=$4) AND s.ended_at IS NULL AND t.revoked_at IS NULL AND t.expires_at>CURRENT_TIMESTAMP AND NOT u.is_disabled",
+    )
+    .bind(session_id)
+    .bind(context.server_id)
+    .bind(context.is_admin)
+    .bind(context.user_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?
+    .ok_or(AuthError::Forbidden)
+}
+
+fn controlling_user(
+    context: &AuthContext,
+    target_user_id: Uuid,
+    value: Option<&str>,
+) -> Result<Uuid, AuthError> {
+    let Some(value) = value else {
+        return Ok(if context.is_admin {
+            target_user_id
+        } else {
+            context.user_id
+        });
+    };
+    let user_id = Uuid::parse_str(value).map_err(|_| AuthError::BadRequest)?;
+    if user_id != context.user_id && !(context.is_admin && user_id == target_user_id) {
+        return Err(AuthError::Forbidden);
+    }
+    Ok(user_id)
+}
+
+fn command_arguments(
+    arguments: Option<HashMap<String, String>>,
+) -> Result<Map<String, Value>, AuthError> {
+    let arguments = arguments.unwrap_or_default();
+    if arguments.len() > 64
+        || arguments.iter().any(|(key, value)| {
+            key.is_empty()
+                || key.len() > 128
+                || value.len() > 2048
+                || key.chars().any(char::is_control)
+                || value.chars().any(char::is_control)
+        })
+    {
+        return Err(AuthError::BadRequest);
+    }
+    Ok(arguments
+        .into_iter()
+        .map(|(key, value)| (key, Value::String(value)))
+        .collect())
+}
+
+async fn enqueue_remote_command(
+    pool: &sqlx::PgPool,
+    context: &AuthContext,
+    external_session_id: String,
+    message_type: &str,
+    mut data: Value,
+    controlling_user_id: Option<&str>,
+) -> Result<Response, AuthError> {
+    if message_type.is_empty() || message_type.len() > 64 {
+        return Err(AuthError::BadRequest);
+    }
+    let target = remote_target(pool, context, &external_session_id).await?;
+    if !context.is_admin && target.user_id != context.user_id {
+        return Err(AuthError::Forbidden);
+    }
+    let controlling_user = controlling_user(context, target.user_id, controlling_user_id)?;
+    if controlling_user != target.user_id {
+        return Err(AuthError::Forbidden);
+    }
+    if matches!(message_type, "Play" | "Playstate") && !context.is_admin {
+        let can_control: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM devices WHERE id=$1 AND server_id=$2 AND supports_media_control)",
+        )
+        .bind(target.device_id)
+        .bind(context.server_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+        if !can_control {
+            return Err(AuthError::Forbidden);
+        }
+    }
+    if let Value::Object(object) = &mut data {
+        object.insert(
+            "ControllingUserId".into(),
+            Value::String(controlling_user.to_string()),
+        );
+    }
+    let mut transaction = pool.begin().await.map_err(|_| AuthError::Unavailable)?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1,$2)")
+        .bind(target.session_id.as_u128() as i32)
+        .bind((target.session_id.as_u128() >> 96) as i32)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+    sqlx::query(
+        "UPDATE emby_remote_commands SET status='expired',delivery_owner=NULL,lease_until=NULL WHERE id IN (SELECT id FROM emby_remote_commands WHERE status IN ('queued','delivering') AND expires_at<=clock_timestamp() ORDER BY expires_at,id LIMIT 64 FOR UPDATE SKIP LOCKED)",
+    )
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    sqlx::query(
+        "DELETE FROM emby_remote_commands WHERE id IN (SELECT id FROM emby_remote_commands WHERE status IN ('sent','expired') AND COALESCE(delivered_at,expires_at)<clock_timestamp()-INTERVAL '1 day' ORDER BY COALESCE(delivered_at,expires_at),id LIMIT 64 FOR UPDATE SKIP LOCKED)",
+    )
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM emby_remote_commands WHERE session_id=$1 AND status IN ('queued','delivering') AND expires_at>clock_timestamp()",
+    )
+    .bind(target.session_id)
+    .fetch_one(&mut *transaction)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    if pending >= 64 {
+        return Err(AuthError::RateLimited);
+    }
+    let id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO emby_remote_commands(id,server_id,user_id,session_id,device_id,message_type,data) VALUES($1,$2,$3,$4,$5,$6,$7)",
+    )
+    .bind(id)
+    .bind(context.server_id)
+    .bind(target.user_id)
+    .bind(target.session_id)
+    .bind(target.device_id)
+    .bind(message_type)
+    .bind(data)
+    .execute(&mut *transaction)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+    Ok(StatusCode::OK.into_response())
 }
 
 async fn remote_command(
@@ -194,37 +384,46 @@ async fn remote_command(
     Path(id): Path<String>,
     body: Result<Json<RemoteCommandBody>, JsonRejection>,
 ) -> Result<Response, AuthError> {
-    context.require_admin()?;
     let body = body.map_err(|_| AuthError::BadRequest)?.0;
-    store_remote_command(&state.pool, &context, id, body).await
-}
-
-async fn store_remote_command(
-    pool: &sqlx::PgPool,
-    context: &AuthContext,
-    id: String,
-    body: RemoteCommandBody,
-) -> Result<Response, AuthError> {
-    context.require_admin()?;
-    let device = device_in_server(pool, context, &id).await?;
     if body.name.is_empty() || body.name.len() > 64 || body.name.chars().any(char::is_control) {
         return Err(AuthError::BadRequest);
     }
-    sqlx::query("UPDATE playback_sessions SET requested_command=$3,command_payload=$4,last_reported_at=clock_timestamp() WHERE server_id=$1 AND device_id=$2 AND state IN ('playing','paused')")
-        .bind(context.server_id).bind(device).bind(&body.name).bind(serde_json::json!(body.arguments.unwrap_or_default())).execute(pool).await.map_err(|_|AuthError::Unavailable)?;
-    Ok(StatusCode::NO_CONTENT.into_response())
+    let controlling_user_id = body.controlling_user_id;
+    let data = Map::from_iter([
+        ("Name".into(), Value::String(body.name)),
+        (
+            "Arguments".into(),
+            Value::Object(command_arguments(body.arguments)?),
+        ),
+    ]);
+    enqueue_remote_command(
+        &state.pool,
+        &context,
+        id,
+        "GeneralCommand",
+        Value::Object(data),
+        controlling_user_id.as_deref(),
+    )
+    .await
 }
 
 async fn remote_named_command(
     State(state): State<AppState>,
     context: AuthContext,
     Path((id, command)): Path<(String, String)>,
-    body: Result<Json<RemoteCommandBody>, JsonRejection>,
 ) -> Result<Response, AuthError> {
-    context.require_admin()?;
-    let mut body = body.map_err(|_| AuthError::BadRequest)?.0;
-    body.name = command;
-    store_remote_command(&state.pool, &context, id, body).await
+    if command.is_empty() || command.len() > 64 || command.chars().any(char::is_control) {
+        return Err(AuthError::BadRequest);
+    }
+    enqueue_remote_command(
+        &state.pool,
+        &context,
+        id,
+        "GeneralCommand",
+        json!({"Name":command,"Arguments":{}}),
+        None,
+    )
+    .await
 }
 
 async fn remote_message(
@@ -237,26 +436,59 @@ async fn remote_message(
         .get("Text")
         .filter(|v| !v.is_empty() && v.len() <= 2048 && !v.chars().any(char::is_control))
         .ok_or(AuthError::BadRequest)?;
-    store_remote_command(
+    let header = query
+        .get("Header")
+        .filter(|value| value.len() <= 256 && !value.chars().any(char::is_control))
+        .ok_or(AuthError::BadRequest)?;
+    let timeout = query
+        .get("TimeoutMs")
+        .map(|value| {
+            value
+                .parse::<i64>()
+                .ok()
+                .filter(|timeout| (0..=86_400_000).contains(timeout))
+                .ok_or(AuthError::BadRequest)
+        })
+        .transpose()?;
+    let mut arguments = HashMap::from([
+        ("Header".to_owned(), header.clone()),
+        ("Text".to_owned(), text.clone()),
+    ]);
+    if let Some(timeout) = timeout {
+        arguments.insert("TimeoutMs".to_owned(), timeout.to_string());
+    }
+    let arguments = command_arguments(Some(arguments))?;
+    enqueue_remote_command(
         &state.pool,
         &context,
         id,
-        RemoteCommandBody {
-            name: "DisplayMessage".into(),
-            arguments: Some(HashMap::from([
-                ("Text".into(), text.clone()),
-                (
-                    "Header".into(),
-                    query.get("Header").cloned().unwrap_or_default(),
-                ),
-                (
-                    "TimeoutMs".into(),
-                    query.get("TimeoutMs").cloned().unwrap_or_default(),
-                ),
-            ])),
-        },
+        "GeneralCommand",
+        json!({"Name":"DisplayMessage","Arguments":arguments}),
+        None,
     )
     .await
+}
+
+async fn validate_play_items(
+    pool: &sqlx::PgPool,
+    context: &AuthContext,
+    item_ids: &[Uuid],
+) -> Result<(), AuthError> {
+    if item_ids.is_empty() || item_ids.len() > 100 || item_ids.iter().any(|id| *id == Uuid::nil()) {
+        return Err(AuthError::BadRequest);
+    }
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT i.id) FROM media_items i WHERE i.server_id=$1 AND i.id=ANY($2::uuid[]) AND EXISTS (SELECT 1 FROM media_versions v JOIN media_sources s ON s.id=v.source_id WHERE v.item_id=i.id AND s.server_id=$1 AND s.status='online' AND v.status='available' AND v.file_kind='video')",
+    )
+    .bind(context.server_id)
+    .bind(item_ids)
+    .fetch_one(pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    if count != item_ids.len() as i64 {
+        return Err(AuthError::Forbidden);
+    }
+    Ok(())
 }
 
 async fn remote_play(
@@ -264,25 +496,102 @@ async fn remote_play(
     context: AuthContext,
     Path(id): Path<String>,
     Query(query): Query<HashMap<String, String>>,
+    body: Result<Json<PlayRequest>, JsonRejection>,
 ) -> Result<Response, AuthError> {
-    let command = query
+    let body = body.map_err(|_| AuthError::BadRequest)?.0;
+    let item_ids = query
+        .get("ItemIds")
+        .filter(|value| value.len() <= 8192 && !value.chars().any(char::is_control))
+        .ok_or(AuthError::BadRequest)?
+        .split(',')
+        .map(|value| Uuid::parse_str(value.trim()).map_err(|_| AuthError::BadRequest))
+        .collect::<Result<Vec<_>, _>>()?;
+    let play_command = query
         .get("PlayCommand")
         .map(String::as_str)
         .unwrap_or("PlayNow");
     if !matches!(
-        command,
+        play_command,
         "PlayNow" | "PlayNext" | "PlayLast" | "PlayInstantMix" | "PlayShuffle"
-    ) {
+    ) || item_ids.iter().any(|item_id| *item_id == Uuid::nil())
+        || body.start_index.is_some_and(|value| {
+            value < 0 || usize::try_from(value).map_or(true, |index| index >= item_ids.len())
+        })
+        || body.audio_stream_index.is_some_and(|value| value < 0)
+        || body.subtitle_stream_index.is_some_and(|value| value < -1)
+    {
         return Err(AuthError::BadRequest);
     }
-    store_remote_command(
+    let start_position_ticks = query
+        .get("StartPositionTicks")
+        .map(|value| {
+            value
+                .parse::<i64>()
+                .ok()
+                .filter(|ticks| *ticks >= 0)
+                .ok_or(AuthError::BadRequest)
+        })
+        .transpose()?;
+    let controlling_user_id = query.get("ControllingUserId").cloned();
+    let media_source_id = body
+        .media_source_id
+        .as_deref()
+        .map(|value| Uuid::parse_str(value).map_err(|_| AuthError::BadRequest))
+        .transpose()?;
+    if media_source_id.is_some_and(|value| value == Uuid::nil()) {
+        return Err(AuthError::BadRequest);
+    }
+    validate_play_items(&state.pool, &context, &item_ids).await?;
+    let start_item_index = body.start_index.unwrap_or(0) as usize;
+    if let Some(media_source_id) = media_source_id {
+        let selected_item = item_ids[start_item_index];
+        let available: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM media_versions v JOIN media_sources s ON s.id=v.source_id JOIN media_items i ON i.id=v.item_id AND i.server_id=s.server_id WHERE v.id=$1 AND i.id=$2 AND s.server_id=$3 AND s.status='online' AND v.status='available' AND v.file_kind='video')",
+        )
+        .bind(media_source_id)
+        .bind(selected_item)
+        .bind(context.server_id)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+        if !available {
+            return Err(AuthError::Forbidden);
+        }
+    }
+    let mut data = Map::from_iter([
+        (
+            "ItemIds".into(),
+            Value::Array(
+                item_ids
+                    .iter()
+                    .map(|id| Value::String(id.to_string()))
+                    .collect(),
+            ),
+        ),
+        ("PlayCommand".into(), Value::String(play_command.to_owned())),
+    ]);
+    if let Some(ticks) = start_position_ticks {
+        data.insert("StartPositionTicks".into(), json!(ticks));
+    }
+    if let Some(value) = media_source_id {
+        data.insert("MediaSourceId".into(), Value::String(value.to_string()));
+    }
+    if let Some(value) = body.start_index {
+        data.insert("StartIndex".into(), json!(value));
+    }
+    if let Some(value) = body.audio_stream_index {
+        data.insert("AudioStreamIndex".into(), json!(value));
+    }
+    if let Some(value) = body.subtitle_stream_index {
+        data.insert("SubtitleStreamIndex".into(), json!(value));
+    }
+    enqueue_remote_command(
         &state.pool,
         &context,
         id,
-        RemoteCommandBody {
-            name: "Play".into(),
-            arguments: Some(HashMap::from([("PlayCommand".into(), command.to_owned())])),
-        },
+        "Play",
+        Value::Object(data),
+        controlling_user_id.as_deref(),
     )
     .await
 }
@@ -291,30 +600,59 @@ async fn remote_playstate(
     State(state): State<AppState>,
     context: AuthContext,
     Path((id, command)): Path<(String, String)>,
+    body: Result<Json<PlaystateRequest>, JsonRejection>,
 ) -> Result<Response, AuthError> {
-    context.require_admin()?;
-    if !matches!(
-        command.as_str(),
-        "Stop"
-            | "Pause"
-            | "Unpause"
-            | "NextTrack"
-            | "PreviousTrack"
-            | "Seek"
-            | "Rewind"
-            | "FastForward"
-            | "PlayPause"
-    ) {
+    let body = body.map_err(|_| AuthError::BadRequest)?.0;
+    if body.command != command
+        || !matches!(
+            command.as_str(),
+            "Stop"
+                | "Pause"
+                | "Unpause"
+                | "NextTrack"
+                | "PreviousTrack"
+                | "Seek"
+                | "Rewind"
+                | "FastForward"
+                | "PlayPause"
+        )
+        || body.seek_position_ticks.is_some_and(|ticks| ticks < 0)
+        || (command == "Seek" && body.seek_position_ticks.is_none())
+        || (command != "Seek" && body.seek_position_ticks.is_some())
+    {
         return Err(AuthError::BadRequest);
     }
-    remote_command(
-        State(state),
-        context,
-        Path(id),
-        Ok(Json(RemoteCommandBody {
-            name: command,
-            arguments: None,
-        })),
+    let controlling_user_id = body.controlling_user_id;
+    let mut data = Map::from_iter([("Command".into(), Value::String(command))]);
+    if let Some(ticks) = body.seek_position_ticks {
+        data.insert("SeekPositionTicks".into(), json!(ticks));
+    }
+    enqueue_remote_command(
+        &state.pool,
+        &context,
+        id,
+        "Playstate",
+        Value::Object(data),
+        controlling_user_id.as_deref(),
+    )
+    .await
+}
+
+async fn remote_system_command(
+    State(state): State<AppState>,
+    context: AuthContext,
+    Path((id, command)): Path<(String, String)>,
+) -> Result<Response, AuthError> {
+    if command.is_empty() || command.len() > 64 || command.chars().any(char::is_control) {
+        return Err(AuthError::BadRequest);
+    }
+    enqueue_remote_command(
+        &state.pool,
+        &context,
+        id,
+        "GeneralCommand",
+        json!({"Name":command,"Arguments":{}}),
+        None,
     )
     .await
 }

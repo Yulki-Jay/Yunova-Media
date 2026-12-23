@@ -71,7 +71,22 @@ impl FromRequestParts<AppState> for AuthContext {
     ) -> Result<Self, Self::Rejection> {
         let Query(query) =
             Query::<TokenQuery>::try_from_uri(&parts.uri).map_err(|_| AuthError::BadRequest)?;
+        if parts.uri.path() == "/embywebsocket"
+            && query.device_id.as_deref().is_none_or(|value| {
+                value.is_empty() || value.len() > 256 || value.chars().any(char::is_control)
+            })
+        {
+            return Err(AuthError::BadRequest);
+        }
         let metadata = parse_credentials(&parts.headers, query.api_key.as_deref())?;
+        if parts.uri.path() == "/embywebsocket"
+            && metadata
+                .device_id
+                .as_deref()
+                .is_some_and(|value| Some(value) != query.device_id.as_deref())
+        {
+            return Err(AuthError::Unauthorized);
+        }
         // 在访问数据库前拒绝缺失凭据；离线时未授权请求也稳定返回 401。
         if metadata.token.is_none() {
             return Err(AuthError::Unauthorized);
@@ -84,6 +99,8 @@ impl FromRequestParts<AppState> for AuthContext {
 #[derive(Deserialize)]
 struct TokenQuery {
     api_key: Option<String>,
+    #[serde(rename = "deviceId", alias = "device_id")]
+    device_id: Option<String>,
 }
 
 #[derive(Deserialize)]

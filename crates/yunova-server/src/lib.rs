@@ -3,6 +3,7 @@ pub mod cloud;
 pub mod config;
 pub mod db;
 pub mod emby;
+pub mod emby_ws;
 pub mod media;
 pub mod metadata;
 pub mod playback;
@@ -46,6 +47,7 @@ struct Health {
 pub fn router(state: AppState) -> Router {
     Router::new()
         .merge(emby::routes())
+        .merge(emby_ws::routes())
         .merge(cloud::routes())
         .merge(media::routes())
         .merge(playback::routes())

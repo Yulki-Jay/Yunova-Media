@@ -2,7 +2,7 @@
 
 > 自动生成；执行 `python3 -I scripts/emby_contract.py rebuild` 重建，`python3 -I scripts/emby_contract.py check` 检查。不要手改生成文件。
 
-静态种子不是目标全量清单；447 项中 8 项有本地候选实现记录，其余未实现。候选状态不表示目标版本通过。YM-003 仅负责清单工具，不充当路由实现编号。条件性接口均保留，不因授权或环境缺失删除。
+静态种子不是目标全量清单；447 项中 14 项有本地候选实现记录，其余未实现。候选状态不表示目标版本通过。YM-003 仅负责清单工具，不充当路由实现编号。条件性接口均保留，不因授权或环境缺失删除。
 
 | method/path | operationId | 条件 | 实现 YM/位置 | 正向/异常测试 | 环境/证据 | 状态 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -301,12 +301,12 @@
 | POST /Sessions/Playing/Ping | postSessionsPlayingPing | 待目标实例核对 | YM-008 / crates/yunova-server/src/playback/checkin.rs::ping | crates/yunova-server/tests/playback_checkin.rs：Ping 刷新会话活跃时间 / crates/yunova-server/tests/playback_checkin.rs：未知和停止会话拒绝 | 本地 PostgreSQL 18.7 集成测试 / Ping 仅更新当前认证 server/user/device 的活跃会话 | 候选实现（目标版本待核验） |
 | POST /Sessions/Playing/Progress | postSessionsPlayingProgress | 待目标实例核对 | YM-008 / crates/yunova-server/src/playback/checkin.rs::progress | crates/yunova-server/tests/playback_checkin.rs：进度持久化与 ticks 单位转换 / crates/yunova-server/tests/playback_checkin.rs：未知 alias、跨用户/设备及片源不匹配拒绝 | 本地 PostgreSQL 18.7 集成测试 / position/duration ticks 转换为毫秒进度持久化 | 候选实现（目标版本待核验） |
 | POST /Sessions/Playing/Stopped | postSessionsPlayingStopped | 待目标实例核对 | YM-008 / crates/yunova-server/src/playback/checkin.rs::stop | crates/yunova-server/tests/playback_checkin.rs：停止会话和 grant 撤销 / crates/yunova-server/tests/playback_checkin.rs：停止后不可恢复旧 alias | 本地 PostgreSQL 18.7 集成测试 / 会话完成、进度与 stream grant 撤销在同一事务内更新 | 候选实现（目标版本待核验） |
-| POST /Sessions/{Id}/Command | postSessionsByIdCommand | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
-| POST /Sessions/{Id}/Command/{Command} | postSessionsByIdCommandByCommand | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
-| POST /Sessions/{Id}/Message | postSessionsByIdMessage | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
-| POST /Sessions/{Id}/Playing | postSessionsByIdPlaying | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
-| POST /Sessions/{Id}/Playing/{Command} | postSessionsByIdPlayingByCommand | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
-| POST /Sessions/{Id}/System/{Command} | postSessionsByIdSystemByCommand | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
+| POST /Sessions/{Id}/Command | postSessionsByIdCommand | 待目标实例核对 | YM-017 / crates/yunova-server/src/playback/checkin.rs::remote_command | 命令写入 emby_remote_commands durable queue，WebSocket 按 Emby GeneralCommand envelope 投递（待统一集成验证） / 目标会话不存在、跨用户与未授权请求拒绝（待统一集成验证） | 仅 cargo check --workspace --locked；集成验证按研发优先级暂缓 / session/user/device/server scoped queue；租约恢复、60 秒过期及已发送/过期记录保留 1 天后清理 | 候选实现（目标版本待核验） |
+| POST /Sessions/{Id}/Command/{Command} | postSessionsByIdCommandByCommand | 待目标实例核对 | YM-017 / crates/yunova-server/src/playback/checkin.rs::remote_named_command | 命名 GeneralCommand 进入目标 session 队列（待统一集成验证） / 拒绝畸形命令及非活动/越权 session（待统一集成验证） | 仅 cargo check --workspace --locked；集成验证按研发优先级暂缓 / 通过 /embywebsocket 下发 MessageType=GeneralCommand | 候选实现（目标版本待核验） |
+| POST /Sessions/{Id}/Message | postSessionsByIdMessage | 待目标实例核对 | YM-017 / crates/yunova-server/src/playback/checkin.rs::remote_message | DisplayMessage 参数映射 Header/Text/TimeoutMs 并入队（待统一集成验证） / 拒绝缺失/超长/非法参数（待统一集成验证） | 仅 cargo check --workspace --locked；集成验证按研发优先级暂缓 / 必填 Header/Text 映射为 DisplayMessage Arguments；可选 TimeoutMs；MessageType=GeneralCommand | 候选实现（目标版本待核验） |
+| POST /Sessions/{Id}/Playing | postSessionsByIdPlaying | 待目标实例核对 | YM-017 / crates/yunova-server/src/playback/checkin.rs::remote_play | Play item ids、开始 ticks、source 和 stream index 按 Emby 字段封装并入队（待统一集成验证） / 拒绝空/越权/不可用 item 与非法 play command（待统一集成验证） | 仅 cargo check --workspace --locked；集成验证按研发优先级暂缓 / 远程目标为活动登录 session；播放项及 source 在当前 server 的在线可用版本内校验 | 候选实现（目标版本待核验） |
+| POST /Sessions/{Id}/Playing/{Command} | postSessionsByIdPlayingByCommand | 待目标实例核对 | YM-017 / crates/yunova-server/src/playback/checkin.rs::remote_playstate | Playstate Command 与 SeekPositionTicks 按 Emby wire envelope 入队（待统一集成验证） / 拒绝路径与 body command 冲突、非法命令和负 seek ticks（待统一集成验证） | 仅 cargo check --workspace --locked；集成验证按研发优先级暂缓 / MessageType=Playstate；无客户端 ack/correlation 的官方文档依据 | 候选实现（目标版本待核验） |
+| POST /Sessions/{Id}/System/{Command} | postSessionsByIdSystemByCommand | 待目标实例核对 | YM-017 / crates/yunova-server/src/playback/checkin.rs::remote_system_command | 系统命令封装为 GeneralCommand 并进入目标 session 队列（待统一集成验证） / 拒绝畸形命令及非活动/越权 session（待统一集成验证） | 仅 cargo check --workspace --locked；集成验证按研发优先级暂缓 / 按目标 session 投递，不再覆盖 playback_sessions 单槽字段 | 候选实现（目标版本待核验） |
 | DELETE /Sessions/{Id}/Users/{UserId} | deleteSessionsByIdUsersByUserid | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
 | POST /Sessions/{Id}/Users/{UserId} | postSessionsByIdUsersByUserid | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
 | POST /Sessions/{Id}/Viewing | postSessionsByIdViewing | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
@@ -458,10 +458,10 @@
 
 | 标识 | 行为 | 方向 | 实现 YM/位置 | 正向/异常测试 | 环境/证据 | 状态 |
 | --- | --- | --- | --- | --- | --- | --- |
-| WS-CONNECT | 连接、认证、订阅与重连 | 双向 | 未分配 / 无 | 无 / 无 | 待目标实例核对 / 无 | 未实现 |
-| WS-ENVELOPE | MessageType/Data 信封与错误处理 | 双向 | 未分配 / 无 | 无 / 无 | 待目标实例核对 / 无 | 未实现 |
+| WS-CONNECT | 连接、认证、订阅与重连 | 双向 | YM-017 / crates/yunova-server/src/emby_ws.rs::upgrade | cargo check 通过；WebSocket session/device/token 绑定代码已实现 / 拒绝 deviceId/token/session 不匹配；集成场景待验证 | 编译检查；未连接目标 Emby / query api_key 与 deviceId 绑定当前登录 session；不代表真实客户端互通 | 候选实现（目标版本待核验） |
+| WS-ENVELOPE | MessageType/Data 信封与错误处理 | 双向 | YM-017 / crates/yunova-server/src/emby_ws.rs::Envelope | MessageType/Data PascalCase JSON envelope 编译通过；实际帧待验证 / 消息大小上限 16 KiB；格式/帧异常断开 | 编译检查；未连接目标 Emby / 只按公开 WebSocket 文档实现 server-to-client envelope；完整事件枚举未知 | 候选实现（目标版本待核验） |
 | WS-EVENTS | 用户、片库、播放与会话事件（消息枚举未知） | 服务端→客户端 | 未分配 / 无 | 无 / 无 | 待目标实例核对 / 无 | 未实现 |
-| WS-COMMANDS | 播放与遥控命令（命令枚举未知） | 客户端→服务端 | 未分配 / 无 | 无 / 无 | 待目标实例核对 / 无 | 未实现 |
+| WS-COMMANDS | 播放与遥控命令（命令枚举未知） | 服务端→客户端 | YM-017 / crates/yunova-server/src/playback/checkin.rs::enqueue_remote_command | Emby remote command/play/playstate HTTP handlers compile; no integration run / session/server/user/device scoping and capability checks in place; integration pending | 编译检查；未连接目标 Emby / Play/Playstate/GeneralCommand are server-to-client; no ack/correlation protocol defined in public doc | 候选实现（目标版本待核验） |
 
 ## 流媒体（非完整行为枚举）
 
