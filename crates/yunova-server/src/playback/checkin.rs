@@ -813,7 +813,7 @@ async fn update(
             .await
             .map_err(|_| AuthError::Unavailable)?;
     }
-    if progress_updated {
+    if progress_updated && (completed || state == "stopped" || state == "ended") {
         if let Some(event) = crate::emby_ws::user_data_changed_event(
             &mut tx,
             context.server_id,
