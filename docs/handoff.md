@@ -103,3 +103,8 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 ### M2 收藏 UserData 响应（2026-12-23）
 
 - YM-019 让 `POST/DELETE /Users/{UserId}/FavoriteItems/{Id}` 返回 `UserItemDataDto`，沿用既有收藏/观看/续播数据，并将收藏变化的 `UserDataChanged` 与收藏事务一并登记。目标 Emby response 差分尚未跑。
+
+
+### M2 Items UserData 列表修正（2026-12-23）
+
+- YM-020 修复 `GET /Items` 将 query filter 值错误复制给每个 item 的问题，列表现在从同一 SQL result 返回各条目的实际 per-user `IsFavorite`/`Played`，维持批量查询，不增加 N+1 查询。目标实例和真实 HTTP 组合仍待后续验证。

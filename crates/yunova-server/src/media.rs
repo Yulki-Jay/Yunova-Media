@@ -540,9 +540,50 @@ async fn emby_list_items(
     });
     let total:i64=sqlx::query_scalar("SELECT count(DISTINCT i.id) FROM media_items i JOIN media_versions v ON v.item_id=i.id JOIN media_sources s ON s.id=v.source_id LEFT JOIN user_item_data u ON u.server_id=i.server_id AND u.user_id=$2 AND u.item_id=i.id LEFT JOIN user_favorites fav ON fav.server_id=i.server_id AND fav.user_id=$2 AND fav.item_id=i.id WHERE i.server_id=$1 AND s.status<>'error' AND v.status='available' AND v.file_kind='video' AND ($3::text IS NULL OR i.title ILIKE $3) AND ($4::text[] IS NULL OR i.media_type=ANY($4)) AND ($5::text[] IS NULL OR NOT i.media_type=ANY($5)) AND ($6::uuid[] IS NULL OR i.id=ANY($6)) AND ($7::boolean=FALSE OR fav.item_id IS NOT NULL) AND ($8::boolean IS NULL OR COALESCE(u.played,FALSE)=$8) AND ($9::int[] IS NULL OR i.release_year=ANY($9))")
         .bind(context.server_id).bind(context.user_id).bind(&pattern).bind(&include_types).bind(&exclude_types).bind(&ids).bind(favorite).bind(played).bind(&country_years).fetch_one(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
-    let rows:Vec<(Uuid,String,String,Option<i32>,Option<f64>,Option<String>,Vec<String>,Vec<String>)>=sqlx::query_as("SELECT DISTINCT ON (i.id) i.id,i.title,i.media_type,i.release_year,i.community_rating,i.overview,i.genres,i.actor_names FROM media_items i JOIN media_versions v ON v.item_id=i.id JOIN media_sources s ON s.id=v.source_id LEFT JOIN user_item_data u ON u.server_id=i.server_id AND u.user_id=$2 AND u.item_id=i.id LEFT JOIN user_favorites fav ON fav.server_id=i.server_id AND fav.user_id=$2 AND fav.item_id=i.id WHERE i.server_id=$1 AND s.status<>'error' AND v.status='available' AND v.file_kind='video' AND ($3::text IS NULL OR i.title ILIKE $3) AND ($4::text[] IS NULL OR i.media_type=ANY($4)) AND ($5::text[] IS NULL OR NOT i.media_type=ANY($5)) AND ($6::uuid[] IS NULL OR i.id=ANY($6)) AND ($7::boolean=FALSE OR fav.item_id IS NOT NULL) AND ($8::boolean IS NULL OR COALESCE(u.played,FALSE)=$8) AND ($9::int[] IS NULL OR i.release_year=ANY($9)) ORDER BY i.id,v.id LIMIT $10 OFFSET $11")
-        .bind(context.server_id).bind(context.user_id).bind(&pattern).bind(&include_types).bind(&exclude_types).bind(&ids).bind(favorite).bind(played).bind(&country_years).bind(limit).bind(start).fetch_all(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
-    let items:Vec<serde_json::Value>=rows.into_iter().map(|(id,name,_media_type,year,rating,overview,genres,actors)|json!({"Id":id,"Name":name,"Type":"Movie","ProductionYear":year,"CommunityRating":rating,"Overview":overview,"Genres":genres,"UserData":{"IsFavorite":favorite,"Played":played.unwrap_or(false)},"People":actors.into_iter().map(|name|json!({"Name":name,"Type":"Actor"})).collect::<Vec<_>>()})).collect();
+    let rows: Vec<(
+        Uuid,
+        String,
+        String,
+        Option<i32>,
+        Option<f64>,
+        Option<String>,
+        Vec<String>,
+        Vec<String>,
+        bool,
+        bool,
+    )> = sqlx::query_as(
+        "SELECT DISTINCT ON (i.id) i.id,i.title,i.media_type,i.release_year,i.community_rating,i.overview,i.genres,i.actor_names,COALESCE(fav.item_id IS NOT NULL,FALSE),COALESCE(u.played,FALSE) FROM media_items i JOIN media_versions v ON v.item_id=i.id JOIN media_sources s ON s.id=v.source_id LEFT JOIN user_item_data u ON u.server_id=i.server_id AND u.user_id=$2 AND u.item_id=i.id LEFT JOIN user_favorites fav ON fav.server_id=i.server_id AND fav.user_id=$2 AND fav.item_id=i.id WHERE i.server_id=$1 AND s.status<>'error' AND v.status='available' AND v.file_kind='video' AND ($3::text IS NULL OR i.title ILIKE $3) AND ($4::text[] IS NULL OR i.media_type=ANY($4)) AND ($5::text[] IS NULL OR NOT i.media_type=ANY($5)) AND ($6::uuid[] IS NULL OR i.id=ANY($6)) AND ($7::boolean=FALSE OR fav.item_id IS NOT NULL) AND ($8::boolean IS NULL OR COALESCE(u.played,FALSE)=$8) AND ($9::int[] IS NULL OR i.release_year=ANY($9)) ORDER BY i.id,v.id LIMIT $10 OFFSET $11",
+    )
+    .bind(context.server_id)
+    .bind(context.user_id)
+    .bind(&pattern)
+    .bind(&include_types)
+    .bind(&exclude_types)
+    .bind(&ids)
+    .bind(favorite)
+    .bind(played)
+    .bind(&country_years)
+    .bind(limit)
+    .bind(start)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    let items: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|(id, name, _media_type, year, rating, overview, genres, actors, is_favorite, is_played)| {
+            json!({
+                "Id":id,
+                "Name":name,
+                "Type":"Movie",
+                "ProductionYear":year,
+                "CommunityRating":rating,
+                "Overview":overview,
+                "Genres":genres,
+                "UserData":{"IsFavorite":is_favorite,"Played":is_played},
+                "People":actors.into_iter().map(|name|json!({"Name":name,"Type":"Actor"})).collect::<Vec<_>>()
+            })
+        })
+        .collect();
     Ok(response(
         json!({"Items":items,"TotalRecordCount":total,"StartIndex":start}),
         StatusCode::OK,
