@@ -55283,18 +55283,18 @@
       "documentation_gaps": [
         "引用的响应/请求体须结合 components 核对；不自动展开"
       ],
-      "environment": null,
-      "evidence": null,
+      "environment": "cargo check only; no target Emby connection",
+      "evidence": "reuses media_items, user_item_data, playback_progress and user_favorites; builds PascalCase BaseItemDto/UserData candidate",
       "formats": [
         "application/json",
         "application/xml"
       ],
-      "implementation": null,
+      "implementation": "crates/yunova-server/src/media.rs::emby_user_item",
       "method": "GET",
-      "negative_test": null,
+      "negative_test": "cross-user, cross-server, missing item and unavailable media are rejected; integration pending",
       "operationId": "getUsersByUseridItemsById",
       "path": "/Users/{UserId}/Items/{Id}",
-      "positive_test": null,
+      "positive_test": "UserId-scoped BaseItemDto and UserData fields compiled; integration not run",
       "schema_refs": [
         "#/components/responses/400",
         "#/components/responses/401",
@@ -55382,8 +55382,8 @@
       "source_path_item": {
         "summary": "Gets an item from a user's library"
       },
-      "status": "未实现",
-      "ym": null
+      "status": "候选实现（目标版本待核验）",
+      "ym": "YM-018"
     },
     "GET /Users/{UserId}/Items/{Id}/Intros": {
       "conditions": "静态种子；权限、授权、插件、平台及参数组合待目标实例核对",

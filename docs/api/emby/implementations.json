@@ -161,5 +161,14 @@
     "negative_test": "session/server/user/device scoping and capability checks in place; integration pending",
     "environment": "编译检查；未连接目标 Emby",
     "evidence": "Play/Playstate/GeneralCommand are server-to-client; no ack/correlation protocol defined in public doc"
+  },
+  "GET /Users/{UserId}/Items/{Id}": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-018",
+    "implementation": "crates/yunova-server/src/media.rs::emby_user_item",
+    "positive_test": "UserId-scoped BaseItemDto and UserData fields compiled; integration not run",
+    "negative_test": "cross-user, cross-server, missing item and unavailable media are rejected; integration pending",
+    "environment": "cargo check only; no target Emby connection",
+    "evidence": "reuses media_items, user_item_data, playback_progress and user_favorites; builds PascalCase BaseItemDto/UserData candidate"
   }
 }

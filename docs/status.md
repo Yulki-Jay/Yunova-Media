@@ -19,3 +19,4 @@
 | [YM-011](features/YM-011.md) | Web 管理端与播放端基础 | 待验证 | 主会话 | 2026-12-21 |
 | [YM-012](features/YM-012.md) | 持久扫描 Worker 生命周期 | 已集成 | 主会话 | 2026-12-21 |
 | [YM-017](features/YM-017.md) | Emby Session 远程命令持久投递 | 待验证 | 主会话 | 2026-12-23 |
+| [YM-018](features/YM-018.md) | Emby 用户条目 UserData 读取 | 待验证 | 主会话 | 2026-12-23 |

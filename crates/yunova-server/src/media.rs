@@ -222,6 +222,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/v1/media/items/{id}/merge", post(merge_items))
         .route("/Items/{Id}", get(emby_get_item))
+        .route("/Users/{UserId}/Items/{Id}", get(emby_user_item))
         .route("/Items", get(emby_list_items))
         .route("/Items/Counts", get(emby_item_counts))
         .route(
@@ -655,6 +656,103 @@ async fn emby_get_item(
 ) -> Result<Response, AuthError> {
     check_emby_user(&context, query.user_id)?;
     get_item(State(state), context, AxumPath(id)).await
+}
+
+async fn emby_user_item(
+    State(state): State<AppState>,
+    context: AuthContext,
+    AxumPath((user_id, item_id)): AxumPath<(Uuid, Uuid)>,
+) -> Result<Response, AuthError> {
+    context.require_user(user_id)?;
+    let row: Option<(
+        Uuid,
+        String,
+        Option<i32>,
+        Option<f64>,
+        Option<String>,
+        Vec<String>,
+        Vec<String>,
+        bool,
+        i32,
+        Option<time::OffsetDateTime>,
+        Option<f64>,
+        i64,
+        bool,
+    )> = sqlx::query_as(
+        r#"SELECT i.id,i.title,i.release_year,i.community_rating,i.overview,i.genres,i.actor_names,
+                  COALESCE(d.played,FALSE),COALESCE(d.play_count,0),d.last_played_at,
+                  CASE WHEN p.duration_ms>0
+                       THEN LEAST(p.position_ms::DOUBLE PRECISION/p.duration_ms::DOUBLE PRECISION*100.0,100.0)
+                       ELSE NULL::DOUBLE PRECISION END,
+                  COALESCE(p.position_ms,0),
+                  EXISTS(SELECT 1 FROM user_favorites f WHERE f.server_id=i.server_id AND f.user_id=$2 AND f.item_id=i.id)
+           FROM media_items i
+           LEFT JOIN user_item_data d ON d.server_id=i.server_id AND d.user_id=$2 AND d.item_id=i.id
+           LEFT JOIN playback_progress p ON p.server_id=i.server_id AND p.user_id=$2 AND p.item_id=i.id
+           WHERE i.server_id=$1 AND i.id=$3
+             AND EXISTS (
+                 SELECT 1 FROM media_versions v JOIN media_sources s ON s.id=v.source_id
+                 WHERE v.item_id=i.id AND s.server_id=i.server_id
+                   AND s.status='online' AND v.status='available' AND v.file_kind='video'
+             )"#,
+    )
+    .bind(context.server_id)
+    .bind(user_id)
+    .bind(item_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    let Some(row) = row else {
+        return Err(AuthError::Forbidden);
+    };
+    let (
+        id,
+        name,
+        year,
+        rating,
+        overview,
+        genres,
+        actors,
+        played,
+        play_count,
+        last_played_at,
+        played_percentage,
+        position_ms,
+        is_favorite,
+    ) = row;
+    let position_ticks = serde_json::json!(position_ms as i128 * 10_000);
+    let last_played_date = last_played_at.map(|value| {
+        value
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default()
+    });
+    Ok(response(
+        json!({
+            "Id": id,
+            "Name": name,
+            "Type": "Movie",
+            "ServerId": context.server_id,
+            "ProductionYear": year,
+            "CommunityRating": rating,
+            "Overview": overview,
+            "Genres": genres,
+            "People": actors.into_iter().map(|name| json!({"Name":name,"Type":"Actor"})).collect::<Vec<_>>(),
+            "UserData": {
+                "ItemId": id,
+                "Key": id.to_string(),
+                "IsFavorite": is_favorite,
+                "Played": played,
+                "PlayCount": play_count,
+                "LastPlayedDate": last_played_date,
+                "PlaybackPositionTicks": position_ticks,
+                "PlayedPercentage": played_percentage,
+                "UnplayedItemCount": null,
+                "Rating": null,
+                "Likes": null,
+            }
+        }),
+        StatusCode::OK,
+    ))
 }
 
 async fn list_items(
