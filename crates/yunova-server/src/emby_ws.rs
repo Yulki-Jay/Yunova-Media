@@ -403,6 +403,12 @@ async fn claim_pending_commands(
         .bind((session_id.as_u128() >> 96) as i32)
         .execute(&mut *transaction)
         .await?;
+    sqlx::query(
+        "UPDATE emby_remote_commands SET status='expired',delivery_owner=NULL,lease_until=NULL WHERE id IN (SELECT id FROM emby_remote_commands WHERE session_id=$1 AND status IN ('queued','delivering') AND expires_at<=clock_timestamp() ORDER BY expires_at,id LIMIT 32 FOR UPDATE SKIP LOCKED)",
+    )
+    .bind(session_id)
+    .execute(&mut *transaction)
+    .await?;
     let commands = sqlx::query_as(
         r#"WITH candidates AS (
                SELECT id FROM emby_remote_commands

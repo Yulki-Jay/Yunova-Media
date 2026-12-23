@@ -151,7 +151,7 @@
     "positive_test": "UserDataChanged payload is derived from committed user state; no integration run",
     "negative_test": "event enqueue is transaction-scoped and targets only active authenticated user sessions; integration pending",
     "environment": "编译检查；未连接目标 Emby",
-    "evidence": "favorite, watched, and completed playback changes enqueue per-session events; library events remain unimplemented"
+    "evidence": "favorites, watched state, and completed playback enqueue per-session UserDataChanged; library events remain unimplemented"
   },
   "WS-COMMANDS": {
     "status": "候选实现（目标版本待核验）",

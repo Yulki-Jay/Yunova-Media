@@ -157,7 +157,12 @@ def inventory(spec, source):
                   'negative_test': '消息大小上限 16 KiB；格式/帧异常断开',
                   'environment': '编译检查；未连接目标 Emby',
                   'evidence': '只按公开 WebSocket 文档实现 server-to-client envelope；完整事件枚举未知'})
-    ws[2].update({'status': '未实现', 'verification': '用户/库事件未实现；消息枚举未知'})
+    ws[2].update({'status': '候选实现（目标版本待核验）', 'ym': 'YM-017',
+                  'implementation': 'crates/yunova-server/src/emby_ws.rs::user_data_changed_event',
+                  'positive_test': 'UserDataChanged payload is derived from current user state; integration pending',
+                  'negative_test': 'event fanout targets only active authenticated sessions; integration pending',
+                  'environment': '编译检查；未连接目标 Emby',
+                  'evidence': 'favorites, watched state, and completed playback enqueue per-session UserDataChanged; library events remain unimplemented'})
     ws[3].update({'status': '候选实现（目标版本待核验）', 'ym': 'YM-017',
                   'implementation': 'crates/yunova-server/src/playback/checkin.rs::enqueue_remote_command',
                   'positive_test': 'Emby remote command/play/playstate HTTP handlers compile; no integration run',
