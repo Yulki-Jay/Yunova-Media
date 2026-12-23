@@ -81660,7 +81660,7 @@
         "complete": false,
         "direction": "双向",
         "environment": "编译检查；未连接目标 Emby",
-        "evidence": "query api_key 与 deviceId 绑定当前登录 session；不代表真实客户端互通",
+        "evidence": "query api_key 与 deviceId 绑定当前登录 session；不假设 undocumented keepalive；不代表真实客户端互通",
         "implementation": "crates/yunova-server/src/emby_ws.rs::upgrade",
         "key": "WS-CONNECT",
         "negative_test": "拒绝 deviceId/token/session 不匹配；集成场景待验证",

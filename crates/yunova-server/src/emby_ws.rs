@@ -102,16 +102,6 @@ async fn run_session(
     _permit: OwnedSemaphorePermit,
 ) {
     let owner = Uuid::new_v4();
-    if tokio::time::timeout(
-        std::time::Duration::from_secs(5),
-        send_text(&mut socket, "ForceKeepAlive", Value::String("true".into())),
-    )
-    .await
-    .map_or(true, |result| result.is_err())
-    {
-        release_unfinished(&pool, owner).await;
-        return;
-    }
     let mut poll = tokio::time::interval(std::time::Duration::from_millis(POLL_MS));
     let mut auth_check = tokio::time::interval_at(
         tokio::time::Instant::now() + std::time::Duration::from_secs(AUTH_CHECK_SECONDS),
@@ -191,19 +181,6 @@ async fn run_session(
         }
     }
     release_unfinished(&pool, owner).await;
-}
-
-async fn send_text(
-    socket: &mut WebSocket,
-    message_type: &str,
-    data: Value,
-) -> Result<(), axum::Error> {
-    let envelope = Envelope {
-        message_type: message_type.to_owned(),
-        data: Some(data),
-    };
-    let payload = serde_json::to_string(&envelope).map_err(axum::Error::new)?;
-    socket.send(Message::Text(payload.into())).await
 }
 
 async fn handle_client_message(

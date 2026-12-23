@@ -132,7 +132,7 @@
     "positive_test": "cargo check 通过；WebSocket session/device/token 绑定代码已实现",
     "negative_test": "拒绝 deviceId/token/session 不匹配；集成场景待验证",
     "environment": "编译检查；未连接目标 Emby",
-    "evidence": "query api_key 与 deviceId 绑定当前登录 session；不代表真实客户端互通"
+    "evidence": "query api_key 与 deviceId 绑定当前登录 session；不假设 undocumented keepalive；不代表真实客户端互通"
   },
   "WS-ENVELOPE": {
     "status": "候选实现（目标版本待核验）",
