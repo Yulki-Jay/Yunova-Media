@@ -233,5 +233,23 @@
     "negative_test": "Rejects cross-user and malformed item type filters; folder hierarchy remains unsupported",
     "environment": "cargo check only; no target Emby connection",
     "evidence": "Single SQL query deduplicates item versions, orders by created_at, and supports Limit, Include/ExcludeItemTypes, IsPlayed, and EnableUserData."
+  },
+  "GET /Items/Filters": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-023",
+    "implementation": "crates/yunova-server/src/media.rs::emby_item_filters_legacy",
+    "positive_test": "Returns available movie Genres, Tags candidate, and Years faceted by supported user/type/year/favorite/played filters; compile-only",
+    "negative_test": "Rejects cross-user and malformed type/genre/year filters; integration pending",
+    "environment": "cargo check only; no target Emby connection",
+    "evidence": "OfficialRatings are empty because current media_items has no official rating column; Tags currently derives actor_names as a candidate mapping."
+  },
+  "GET /Items/Filters2": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-023",
+    "implementation": "crates/yunova-server/src/media.rs::emby_item_filters",
+    "positive_test": "Returns Name/Id genre pair candidates and Tags from supported metadata; compile-only",
+    "negative_test": "Rejects cross-user and malformed facet filters; integration pending",
+    "environment": "cargo check only; no target Emby connection",
+    "evidence": "Studios empty because current media_items has no studio model; facet ID uses genre name as an explicitly provisional string."
   }
 }

@@ -2,7 +2,7 @@
 
 > 自动生成；执行 `python3 -I scripts/emby_contract.py rebuild` 重建，`python3 -I scripts/emby_contract.py check` 检查。不要手改生成文件。
 
-静态种子不是目标全量清单；447 项中 22 项有本地候选实现记录，其余未实现。候选状态不表示目标版本通过。YM-003 仅负责清单工具，不充当路由实现编号。条件性接口均保留，不因授权或环境缺失删除。
+静态种子不是目标全量清单；447 项中 24 项有本地候选实现记录，其余未实现。候选状态不表示目标版本通过。YM-003 仅负责清单工具，不充当路由实现编号。条件性接口均保留，不因授权或环境缺失删除。
 
 | method/path | operationId | 条件 | 实现 YM/位置 | 正向/异常测试 | 环境/证据 | 状态 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -107,8 +107,8 @@
 | GET /Items | getItems | 待目标实例核对 | YM-020 / crates/yunova-server/src/media.rs::emby_list_items | 编译通过；StartIndex/Limit 分页与逐条 UserData 实际收藏/已看读取已接线；HTTP 集成待执行 / user scope、malformed search/UUID/type/year inputs are guarded; integration pending | cargo check only; no target Emby connection / Batch SQL returns per-item user data and exact count uses the same title/type/Ids/favorite/played/year filters. | 候选实现（目标版本待核验） |
 | GET /Items/Counts | getItemsCounts | 待目标实例核对 | YM-020 / crates/yunova-server/src/media.rs::emby_item_counts | Shares filtered count helper with GET /Items; supports IsFavorite=false and IsPlayed true/false; integration pending / user scope, malformed UUID/type/year filters are guarded; database scenarios pending | cargo check only; no target Emby connection / Total and unplayed counts derive from the same scoped/filter predicate as the list result. | 候选实现（目标版本待核验） |
 | GET /Items/File | getItemsFile | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
-| GET /Items/Filters | getItemsFilters | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
-| GET /Items/Filters2 | getItemsFilters2 | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
+| GET /Items/Filters | getItemsFilters | 待目标实例核对 | YM-023 / crates/yunova-server/src/media.rs::emby_item_filters_legacy | Returns available movie Genres, Tags candidate, and Years faceted by supported user/type/year/favorite/played filters; compile-only / Rejects cross-user and malformed type/genre/year filters; integration pending | cargo check only; no target Emby connection / OfficialRatings are empty because current media_items has no official rating column; Tags currently derives actor_names as a candidate mapping. | 候选实现（目标版本待核验） |
+| GET /Items/Filters2 | getItemsFilters2 | 待目标实例核对 | YM-023 / crates/yunova-server/src/media.rs::emby_item_filters | Returns Name/Id genre pair candidates and Tags from supported metadata; compile-only / Rejects cross-user and malformed facet filters; integration pending | cargo check only; no target Emby connection / Studios empty because current media_items has no studio model; facet ID uses genre name as an explicitly provisional string. | 候选实现（目标版本待核验） |
 | GET /Items/Prefixes | getItemsPrefixes | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
 | POST /Items/RemoteSearch/Apply/{Id} | postItemsRemotesearchApplyById | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |
 | POST /Items/RemoteSearch/Book | postItemsRemotesearchBook | 待目标实例核对 | 未分配 / 无 | 无 / 无 | 未运行 / 无 | 未实现 |

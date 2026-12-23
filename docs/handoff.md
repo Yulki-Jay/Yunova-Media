@@ -123,3 +123,8 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 ### M2 Emby Latest 列表（2026-12-23）
 
 - YM-022 新增 `GET /Users/{UserId}/Items/Latest` 候选路由，按 server/user 和在线可用视频获取最新 distinct items，接入 Limit、类型和 watched filters 与 EnableUserData；父级 folder hierarchy 仍缺失，所有真实 HTTP/Emby 验证待统一执行。
+
+
+### M2 Emby filter facets（2026-12-23）
+
+- YM-023 新增 `/Items/Filters`、`/Items/Filters2`，基于当前用户有权看的在线可用影片聚合 Genres/Years 和 Tags 候选；官方 ratings、studios 与 parent hierarchy 当前 schema 无法真实提供，genre NameLongIdPair Id、Tags 来源也须目标实例复核。

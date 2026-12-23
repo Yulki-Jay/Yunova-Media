@@ -227,6 +227,8 @@ pub fn routes() -> Router<AppState> {
         .route("/Users/{UserId}/Items", get(emby_user_list_items))
         .route("/Users/{UserId}/Items/{Id}", get(emby_user_item))
         .route("/Items", get(emby_list_items))
+        .route("/Items/Filters", get(emby_item_filters_legacy))
+        .route("/Items/Filters2", get(emby_item_filters))
         .route("/Items/Counts", get(emby_item_counts))
         .route(
             "/Users/{UserId}/FavoriteItems/{Id}",
@@ -480,12 +482,15 @@ struct EmbyItemsQuery {
     limit: Option<i64>,
     recursive: Option<bool>,
     exclude_item_types: Option<String>,
+    media_types: Option<String>,
     ids: Option<String>,
     is_favorite: Option<bool>,
     min_resume_pct: Option<i32>,
     max_resume_pct: Option<i32>,
     is_played: Option<bool>,
     years: Option<String>,
+    genres: Option<String>,
+    enable_user_data: Option<bool>,
 }
 
 #[derive(Deserialize, Default)]
@@ -969,6 +974,210 @@ async fn emby_list_items(
         json!({"Items":items,"TotalRecordCount":total,"StartIndex":start}),
         StatusCode::OK,
     ))
+}
+
+async fn emby_item_filters_legacy(
+    State(state): State<AppState>,
+    context: AuthContext,
+    Query(query): Query<EmbyItemsQuery>,
+) -> Result<Response, AuthError> {
+    let base = item_filter_base(&context, &query)?;
+    if base.parent_id.is_some() {
+        return Ok(response(
+            json!({"Genres": [], "Tags": [], "OfficialRatings": [], "Years": []}),
+            StatusCode::OK,
+        ));
+    }
+    let (genres, tags, years) =
+        collect_item_facets(&state, &base, query.enable_user_data.unwrap_or(false)).await?;
+    Ok(response(
+        json!({"Genres": genres, "Tags": tags, "OfficialRatings": [], "Years": years}),
+        StatusCode::OK,
+    ))
+}
+
+async fn emby_item_filters(
+    State(state): State<AppState>,
+    context: AuthContext,
+    Query(query): Query<EmbyItemsQuery>,
+) -> Result<Response, AuthError> {
+    let base = item_filter_base(&context, &query)?;
+    if base.parent_id.is_some() {
+        return Ok(response(
+            json!({"Genres": [], "Studios": [], "Tags": []}),
+            StatusCode::OK,
+        ));
+    }
+    let (genres, tags, _) =
+        collect_item_facets(&state, &base, query.enable_user_data.unwrap_or(false)).await?;
+    let genre_facets: Vec<serde_json::Value> = genres
+        .into_iter()
+        .map(|name| serde_json::json!({"Name": name, "Id": stable_facet_id(&name)}))
+        .collect();
+    Ok(response(
+        json!({"Genres": genre_facets, "Studios": [], "Tags": tags}),
+        StatusCode::OK,
+    ))
+}
+
+#[derive(Debug, Clone)]
+struct ItemFilterBase {
+    user_id: Uuid,
+    parent_id: Option<Uuid>,
+    include_types: Option<Vec<String>>,
+    exclude_types: Option<Vec<String>>,
+    genres: Option<Vec<String>>,
+    years: Option<Vec<i32>>,
+    favorite: Option<bool>,
+    played: Option<bool>,
+}
+
+fn item_filter_base(
+    context: &AuthContext,
+    query: &EmbyItemsQuery,
+) -> Result<ItemFilterBase, AuthError> {
+    check_emby_user(context, query.user_id)?;
+    let include_types = query
+        .include_item_types
+        .as_deref()
+        .map(parse_emby_csv)
+        .transpose()?;
+    let exclude_types = query
+        .exclude_item_types
+        .as_deref()
+        .map(parse_emby_csv)
+        .transpose()?;
+    if let Some(media_types) = query.media_types.as_deref() {
+        parse_emby_csv(media_types)?;
+    }
+
+    let genres = query
+        .genres
+        .as_deref()
+        .map(parse_emby_pipe_csv)
+        .transpose()?;
+    let years = query.years.as_deref().map(parse_emby_years).transpose()?;
+    let parent_id = query.parent_id;
+    Ok(ItemFilterBase {
+        user_id: context.user_id,
+        parent_id,
+        include_types,
+        exclude_types,
+        genres,
+        years,
+        favorite: query.is_favorite,
+        played: query.is_played,
+    })
+}
+
+fn stable_facet_id(name: &str) -> i64 {
+    let mut hash = 2_166_136_261_u32;
+    for byte in name.to_lowercase().bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    i64::from(hash)
+}
+
+fn parse_emby_pipe_csv(value: &str) -> Result<Vec<String>, AuthError> {
+    if value.is_empty() || value.len() > 2048 || value.chars().any(char::is_control) {
+        return Err(AuthError::BadRequest);
+    }
+    let values: Vec<String> = value.split('|').map(str::trim).map(str::to_owned).collect();
+    if values.is_empty()
+        || values.len() > 32
+        || values.iter().any(|v| v.is_empty() || v.len() > 128)
+    {
+        return Err(AuthError::BadRequest);
+    }
+    Ok(values)
+}
+
+async fn collect_item_facets(
+    state: &AppState,
+    base: &ItemFilterBase,
+    _include_user_data: bool,
+) -> Result<(Vec<String>, Vec<String>, Vec<i32>), AuthError> {
+    let genre_names: Vec<String> = sqlx::query_scalar(
+        r#"SELECT DISTINCT genre.name AS name
+           FROM media_items i
+           JOIN media_versions v ON v.item_id=i.id
+           JOIN media_sources s ON s.id=v.source_id AND s.server_id=i.server_id
+           CROSS JOIN LATERAL unnest(i.genres) AS genre(name)
+           LEFT JOIN user_item_data d ON d.server_id=i.server_id AND d.user_id=$2 AND d.item_id=i.id
+           LEFT JOIN user_favorites f ON f.server_id=i.server_id AND f.user_id=$2 AND f.item_id=i.id
+           WHERE i.server_id=$1 AND s.status='online' AND v.status='available' AND v.file_kind='video'
+             AND ($3::text[] IS NULL OR i.media_type=ANY($3))
+             AND ($4::text[] IS NULL OR NOT i.media_type=ANY($4))
+             AND (cardinality($5::text[])=0 OR genre.name=ANY($5))
+             AND ($6::int[] IS NULL OR i.release_year=ANY($6))
+             AND ($7::boolean IS NULL OR COALESCE(f.item_id IS NOT NULL,FALSE)=$7)
+             AND ($8::boolean IS NULL OR COALESCE(d.played,FALSE)=$8)
+           ORDER BY genre.name"#,
+    )
+    .bind(base.user_id)
+    .bind(&base.include_types)
+    .bind(&base.exclude_types)
+    .bind(base.genres.as_ref().filter(|values| !values.is_empty()))
+    .bind(&base.years)
+    .bind(base.favorite)
+    .bind(base.played)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    let tags: Vec<String> = sqlx::query_scalar(
+        r#"SELECT DISTINCT tag.name AS name
+           FROM media_items i
+           JOIN media_versions v ON v.item_id=i.id
+           JOIN media_sources s ON s.id=v.source_id AND s.server_id=i.server_id
+           CROSS JOIN LATERAL unnest(i.actor_names) AS tag(name)
+           LEFT JOIN user_item_data d ON d.server_id=i.server_id AND d.user_id=$2 AND d.item_id=i.id
+           LEFT JOIN user_favorites f ON f.server_id=i.server_id AND f.user_id=$2 AND f.item_id=i.id
+           WHERE i.server_id=$1 AND s.status='online' AND v.status='available' AND v.file_kind='video'
+             AND ($3::text[] IS NULL OR i.media_type=ANY($3))
+             AND ($4::text[] IS NULL OR NOT i.media_type=ANY($4))
+             AND ($5::text[] IS NULL OR i.genres && $5)
+             AND ($6::int[] IS NULL OR i.release_year=ANY($6))
+             AND ($7::boolean IS NULL OR COALESCE(f.item_id IS NOT NULL,FALSE)=$7)
+             AND ($8::boolean IS NULL OR COALESCE(d.played,FALSE)=$8)
+           ORDER BY tag.name"#,
+    )
+    .bind(base.user_id)
+    .bind(&base.include_types)
+    .bind(&base.exclude_types)
+    .bind(&base.genres)
+    .bind(&base.years)
+    .bind(base.favorite)
+    .bind(base.played)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    let year_rows: Vec<i32> = sqlx::query_scalar(
+        r#"SELECT DISTINCT i.release_year
+           FROM media_items i
+           JOIN media_versions v ON v.item_id=i.id
+           JOIN media_sources s ON s.id=v.source_id AND s.server_id=i.server_id
+           LEFT JOIN user_item_data d ON d.server_id=i.server_id AND d.user_id=$2 AND d.item_id=i.id
+           LEFT JOIN user_favorites f ON f.server_id=i.server_id AND f.user_id=$2 AND f.item_id=i.id
+           WHERE i.server_id=$1 AND s.status='online' AND v.status='available' AND v.file_kind='video'
+             AND i.release_year IS NOT NULL
+             AND ($3::text[] IS NULL OR i.media_type=ANY($3))
+             AND ($4::text[] IS NULL OR NOT i.media_type=ANY($4))
+             AND ($5::text[] IS NULL OR i.genres && $5)
+             AND ($6::boolean IS NULL OR COALESCE(f.item_id IS NOT NULL,FALSE)=$6)
+             AND ($7::boolean IS NULL OR COALESCE(d.played,FALSE)=$7)
+           ORDER BY i.release_year"#,
+    )
+    .bind(base.user_id)
+    .bind(&base.include_types)
+    .bind(&base.exclude_types)
+    .bind(&base.genres)
+    .bind(base.favorite)
+    .bind(base.played)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| AuthError::Unavailable)?;
+    Ok((genre_names, tags, year_rows))
 }
 
 async fn emby_item_counts(

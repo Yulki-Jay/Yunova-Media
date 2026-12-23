@@ -27629,18 +27629,18 @@
       "documentation_gaps": [
         "引用的响应/请求体须结合 components 核对；不自动展开"
       ],
-      "environment": null,
-      "evidence": null,
+      "environment": "cargo check only; no target Emby connection",
+      "evidence": "OfficialRatings are empty because current media_items has no official rating column; Tags currently derives actor_names as a candidate mapping.",
       "formats": [
         "application/json",
         "application/xml"
       ],
-      "implementation": null,
+      "implementation": "crates/yunova-server/src/media.rs::emby_item_filters_legacy",
       "method": "GET",
-      "negative_test": null,
+      "negative_test": "Rejects cross-user and malformed type/genre/year filters; integration pending",
       "operationId": "getItemsFilters",
       "path": "/Items/Filters",
-      "positive_test": null,
+      "positive_test": "Returns available movie Genres, Tags candidate, and Years faceted by supported user/type/year/favorite/played filters; compile-only",
       "schema_refs": [
         "#/components/responses/400",
         "#/components/responses/401",
@@ -27746,26 +27746,26 @@
       "source_path_item": {
         "summary": "Gets branding configuration"
       },
-      "status": "未实现",
-      "ym": null
+      "status": "候选实现（目标版本待核验）",
+      "ym": "YM-023"
     },
     "GET /Items/Filters2": {
       "conditions": "静态种子；权限、授权、插件、平台及参数组合待目标实例核对",
       "documentation_gaps": [
         "引用的响应/请求体须结合 components 核对；不自动展开"
       ],
-      "environment": null,
-      "evidence": null,
+      "environment": "cargo check only; no target Emby connection",
+      "evidence": "Studios empty because current media_items has no studio model; facet ID uses genre name as an explicitly provisional string.",
       "formats": [
         "application/json",
         "application/xml"
       ],
-      "implementation": null,
+      "implementation": "crates/yunova-server/src/media.rs::emby_item_filters",
       "method": "GET",
-      "negative_test": null,
+      "negative_test": "Rejects cross-user and malformed facet filters; integration pending",
       "operationId": "getItemsFilters2",
       "path": "/Items/Filters2",
-      "positive_test": null,
+      "positive_test": "Returns Name/Id genre pair candidates and Tags from supported metadata; compile-only",
       "schema_refs": [
         "#/components/responses/400",
         "#/components/responses/401",
@@ -27867,8 +27867,8 @@
       "source_path_item": {
         "summary": "Gets branding configuration"
       },
-      "status": "未实现",
-      "ym": null
+      "status": "候选实现（目标版本待核验）",
+      "ym": "YM-023"
     },
     "GET /Items/Prefixes": {
       "conditions": "静态种子；权限、授权、插件、平台及参数组合待目标实例核对",
