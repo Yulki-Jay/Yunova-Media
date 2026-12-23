@@ -215,5 +215,14 @@
     "negative_test": "Rejects cross-user, malformed UUID filters and Min/MaxResumePct outside 0–100 or min greater than max; no HTTP run",
     "environment": "cargo check only; no target Emby connection",
     "evidence": "Scoped to server/user and online available video; Min/MaxResumePct and basic Include/ExcludeItemTypes, Ids, IsFavorite, IsPlayed filters. Parent/folder and remaining Emby parameters not covered."
+  },
+  "GET /Users/{UserId}/Items": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-020",
+    "implementation": "crates/yunova-server/src/media.rs::emby_user_list_items",
+    "positive_test": "Delegates to shared filtered item list and returns actual current-user UserData; compile-only verification",
+    "negative_test": "Requires path UserId to match authenticated user; DB/HTTP integration pending",
+    "environment": "cargo check only; no target Emby connection",
+    "evidence": "Reuses shared Items filters, paging and batched per-item state; user path cannot read another user."
   }
 }

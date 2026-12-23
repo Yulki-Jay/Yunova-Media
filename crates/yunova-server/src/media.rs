@@ -222,6 +222,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/v1/media/items/{id}/merge", post(merge_items))
         .route("/Items/{Id}", get(emby_get_item))
+        .route("/Users/{UserId}/Items", get(emby_user_list_items))
         .route("/Users/{UserId}/Items/{Id}", get(emby_user_item))
         .route("/Users/{UserId}/Items/Resume", get(emby_user_resume_items))
         .route("/Items", get(emby_list_items))
@@ -611,6 +612,16 @@ async fn emby_filtered_items(
     .fetch_all(pool)
     .await
     .map_err(|_| AuthError::Unavailable)
+}
+
+async fn emby_user_list_items(
+    State(state): State<AppState>,
+    context: AuthContext,
+    AxumPath(user_id): AxumPath<Uuid>,
+    Query(query): Query<EmbyItemsQuery>,
+) -> Result<Response, AuthError> {
+    context.require_user(user_id)?;
+    emby_list_items(State(state), context, Query(query)).await
 }
 
 async fn emby_user_resume_items(

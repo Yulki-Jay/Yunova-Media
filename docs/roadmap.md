@@ -23,7 +23,7 @@
 | YM-017 | Emby Session 远程命令持久投递与用户事件 | M2 | YM-008、YM-016 | 待验证（目标客户端待核验） |
 | YM-018 | Emby 用户条目 UserData 读取 | M2 | YM-005、YM-008、YM-016 | 待验证（目标客户端待核验） |
 | YM-019 | Emby 收藏操作返回 UserItemDataDto | M2 | YM-016、YM-017、YM-018 | 待验证（目标客户端待核验） |
-| YM-020 | Emby Items/Counts 筛选与真实 per-user UserData | M1/M2 | YM-008、YM-016、YM-018 | 待验证（目标客户端待核验） |
+| YM-020 | Emby Items/User Items/Counts 筛选与真实 per-user UserData | M1/M2 | YM-008、YM-016、YM-018 | 待验证（目标客户端待核验） |
 | YM-021 | Emby 用户 Resume 条目列表 | M1/M2 | YM-008、YM-016、YM-018、YM-020 | 待验证（目标客户端待核验） |
 
 后续编号在实际依赖明确时追加，不预先把尚未拆解的客户端平台或 Emby 操作虚报为已计划/已完成。实现状态以 [`docs/status.md`](status.md) 及各功能记录为准。
