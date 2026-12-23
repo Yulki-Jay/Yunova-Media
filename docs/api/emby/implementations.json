@@ -188,5 +188,23 @@
     "negative_test": "Rejects cross-user, cross-server, missing item and non-available video; integration pending",
     "environment": "cargo check only; no target Emby connection",
     "evidence": "Reuses user_favorites/user_item_data/playback_progress and queues UserDataChanged in the same transaction"
+  },
+  "GET /Items": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-020",
+    "implementation": "crates/yunova-server/src/media.rs::emby_list_items",
+    "positive_test": "编译通过；StartIndex/Limit 分页与逐条 UserData 实际收藏/已看读取已接线；HTTP 集成待执行",
+    "negative_test": "user scope、malformed search/UUID/type/year inputs are guarded; integration pending",
+    "environment": "cargo check only; no target Emby connection",
+    "evidence": "Batch SQL returns per-item user data and exact count uses the same title/type/Ids/favorite/played/year filters."
+  },
+  "GET /Items/Counts": {
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-020",
+    "implementation": "crates/yunova-server/src/media.rs::emby_item_counts",
+    "positive_test": "Shares filtered count helper with GET /Items; supports IsFavorite=false and IsPlayed true/false; integration pending",
+    "negative_test": "user scope, malformed UUID/type/year filters are guarded; database scenarios pending",
+    "environment": "cargo check only; no target Emby connection",
+    "evidence": "Total and unplayed counts derive from the same scoped/filter predicate as the list result."
   }
 }

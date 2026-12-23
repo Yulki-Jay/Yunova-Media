@@ -26547,18 +26547,18 @@
       "documentation_gaps": [
         "引用的响应/请求体须结合 components 核对；不自动展开"
       ],
-      "environment": null,
-      "evidence": null,
+      "environment": "cargo check only; no target Emby connection",
+      "evidence": "Batch SQL returns per-item user data and exact count uses the same title/type/Ids/favorite/played/year filters.",
       "formats": [
         "application/json",
         "application/xml"
       ],
-      "implementation": null,
+      "implementation": "crates/yunova-server/src/media.rs::emby_list_items",
       "method": "GET",
-      "negative_test": null,
+      "negative_test": "user scope、malformed search/UUID/type/year inputs are guarded; integration pending",
       "operationId": "getItems",
       "path": "/Items",
-      "positive_test": null,
+      "positive_test": "编译通过；StartIndex/Limit 分页与逐条 UserData 实际收藏/已看读取已接线；HTTP 集成待执行",
       "schema_refs": [
         "#/components/responses/400",
         "#/components/responses/401",
@@ -27456,8 +27456,8 @@
       "source_path_item": {
         "summary": "Gets items based on a query."
       },
-      "status": "未实现",
-      "ym": null
+      "status": "候选实现（目标版本待核验）",
+      "ym": "YM-020"
     },
     "GET /Items/Counts": {
       "conditions": "静态种子；权限、授权、插件、平台及参数组合待目标实例核对",
@@ -27465,18 +27465,18 @@
         "缺少 summary",
         "引用的响应/请求体须结合 components 核对；不自动展开"
       ],
-      "environment": null,
-      "evidence": null,
+      "environment": "cargo check only; no target Emby connection",
+      "evidence": "Total and unplayed counts derive from the same scoped/filter predicate as the list result.",
       "formats": [
         "application/json",
         "application/xml"
       ],
-      "implementation": null,
+      "implementation": "crates/yunova-server/src/media.rs::emby_item_counts",
       "method": "GET",
-      "negative_test": null,
+      "negative_test": "user scope, malformed UUID/type/year filters are guarded; database scenarios pending",
       "operationId": "getItemsCounts",
       "path": "/Items/Counts",
-      "positive_test": null,
+      "positive_test": "Shares filtered count helper with GET /Items; supports IsFavorite=false and IsPlayed true/false; integration pending",
       "schema_refs": [
         "#/components/responses/400",
         "#/components/responses/401",
@@ -27556,8 +27556,8 @@
         "x-RequiredAuthentication": "Requires authentication as user"
       },
       "source_path_item": {},
-      "status": "未实现",
-      "ym": null
+      "status": "候选实现（目标版本待核验）",
+      "ym": "YM-020"
     },
     "GET /Items/File": {
       "conditions": "静态种子；权限、授权、插件、平台及参数组合待目标实例核对",

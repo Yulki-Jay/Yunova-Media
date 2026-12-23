@@ -107,4 +107,4 @@ YM-002 已在本地通过 fmt、clippy、单元/路由测试、独立 PostgreSQL
 
 ### M2 Items UserData 列表修正（2026-12-23）
 
-- YM-020 修复 `GET /Items` 将 query filter 值错误复制给每个 item 的问题，列表现在从同一 SQL result 返回各条目的实际 per-user `IsFavorite`/`Played`，维持批量查询，不增加 N+1 查询。目标实例和真实 HTTP 组合仍待后续验证。
+- YM-020 修复 `GET /Items` 将 query filter 值错误复制给每个 item 的问题，并让 `/Items/Counts` 复用列表的 title/type/Ids/favorite/played/year 条件，`IsFavorite=false` 不再与省略过滤混淆。列表实际 per-user `UserData.IsFavorite`/`Played` 来自同批 SQL；真实 HTTP 组合和目标实例仍待后续验证。
