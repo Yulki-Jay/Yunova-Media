@@ -144,8 +144,14 @@
     "evidence": "只按公开 WebSocket 文档实现 server-to-client envelope；完整事件枚举未知"
   },
   "WS-EVENTS": {
-    "status": "未实现",
-    "verification": "用户/库事件未实现；消息枚举未知"
+    "subject": "UserDataChanged 用户数据事件（扫描/库结构事件仍未实现）",
+    "status": "候选实现（目标版本待核验）",
+    "ym": "YM-017",
+    "implementation": "crates/yunova-server/src/emby_ws.rs::user_data_changed_event",
+    "positive_test": "UserDataChanged payload is derived from committed user state; no integration run",
+    "negative_test": "event enqueue is transaction-scoped and targets only active authenticated user sessions; integration pending",
+    "environment": "编译检查；未连接目标 Emby",
+    "evidence": "favorite, watched, and completed playback changes enqueue per-session events; library events remain unimplemented"
   },
   "WS-COMMANDS": {
     "status": "候选实现（目标版本待核验）",

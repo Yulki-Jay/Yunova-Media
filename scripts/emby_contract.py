@@ -143,7 +143,7 @@ def inventory(spec, source):
         raise ValueError('没有 HTTP 操作，不能生成空成功报告')
     ws = [boundary('WS-CONNECT', '连接、认证、订阅与重连', '双向'),
           boundary('WS-ENVELOPE', 'MessageType/Data 信封与错误处理', '双向'),
-          boundary('WS-EVENTS', '用户、片库、播放与会话事件（消息枚举未知）', '服务端→客户端'),
+          boundary('WS-EVENTS', 'UserDataChanged 用户数据事件；库结构事件待实现', '服务端→客户端'),
           boundary('WS-COMMANDS', '播放与遥控命令（命令枚举未知）', '服务端→客户端')]
     ws[0].update({'status': '候选实现（目标版本待核验）', 'ym': 'YM-017',
                   'implementation': 'crates/yunova-server/src/emby_ws.rs::upgrade',

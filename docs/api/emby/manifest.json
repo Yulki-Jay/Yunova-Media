@@ -81687,16 +81687,16 @@
       {
         "complete": false,
         "direction": "服务端→客户端",
-        "environment": null,
-        "evidence": null,
-        "implementation": null,
+        "environment": "编译检查；未连接目标 Emby",
+        "evidence": "favorite, watched, and completed playback changes enqueue per-session events; library events remain unimplemented",
+        "implementation": "crates/yunova-server/src/emby_ws.rs::user_data_changed_event",
         "key": "WS-EVENTS",
-        "negative_test": null,
-        "positive_test": null,
-        "status": "未实现",
-        "subject": "用户、片库、播放与会话事件（消息枚举未知）",
+        "negative_test": "event enqueue is transaction-scoped and targets only active authenticated user sessions; integration pending",
+        "positive_test": "UserDataChanged payload is derived from committed user state; no integration run",
+        "status": "候选实现（目标版本待核验）",
+        "subject": "UserDataChanged 用户数据事件；库结构事件待实现",
         "verification": "用户/库事件未实现；消息枚举未知",
-        "ym": null
+        "ym": "YM-017"
       },
       {
         "complete": false,

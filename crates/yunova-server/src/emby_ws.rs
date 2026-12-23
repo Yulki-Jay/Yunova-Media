@@ -53,6 +53,121 @@ pub fn routes() -> Router<AppState> {
     Router::new().route("/embywebsocket", get(upgrade))
 }
 
+pub struct UserDataChangedEvent {
+    user_id: Uuid,
+    data: Value,
+    delivery_targets: Vec<(Uuid, Uuid)>,
+}
+
+/// Build a complete Emby UserDataChanged payload from the caller's transaction snapshot.
+pub async fn user_data_changed_event(
+    connection: &mut sqlx::PgConnection,
+    server_id: Uuid,
+    user_id: Uuid,
+    item_id: Uuid,
+) -> Result<Option<UserDataChangedEvent>, sqlx::Error> {
+    let data: Option<Value> = sqlx::query_scalar(
+        r#"SELECT jsonb_build_object(
+               'UserId', $2,
+               'UserDataList', jsonb_build_array(jsonb_build_object(
+                   'ItemId', i.id,
+                   'IsFavorite', EXISTS (
+                       SELECT 1 FROM user_favorites f
+                       WHERE f.server_id=i.server_id AND f.user_id=$2 AND f.item_id=i.id
+                   ),
+                   'Played', COALESCE(d.played,FALSE),
+                   'PlayCount', COALESCE(d.play_count,0),
+                   'LastPlayedDate', d.last_played_at,
+                   'PlaybackPositionTicks', COALESCE(p.position_ms,0)::NUMERIC*10000,
+                   'PlayedPercentage', CASE WHEN COALESCE(p.duration_ms,0)>0
+                       THEN LEAST(p.position_ms::DOUBLE PRECISION/p.duration_ms::DOUBLE PRECISION*100.0,100.0)
+                       ELSE NULL END
+               )))
+           FROM media_items i
+           LEFT JOIN user_item_data d ON d.server_id=i.server_id AND d.user_id=$2 AND d.item_id=i.id
+           LEFT JOIN playback_progress p ON p.server_id=i.server_id AND p.user_id=$2 AND p.item_id=i.id
+           WHERE i.server_id=$1 AND i.id=$3"#,
+    )
+    .bind(server_id)
+    .bind(user_id)
+    .bind(item_id)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some(data) = data else {
+        return Ok(None);
+    };
+    let delivery_targets: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT s.id,s.device_id FROM sessions s JOIN user_tokens t ON t.id=s.token_id AND t.server_id=s.server_id JOIN users u ON u.id=s.user_id AND u.server_id=s.server_id WHERE s.server_id=$1 AND s.user_id=$2 AND s.ended_at IS NULL AND t.revoked_at IS NULL AND t.expires_at>CURRENT_TIMESTAMP AND NOT u.is_disabled ORDER BY s.id",
+    )
+    .bind(server_id)
+    .bind(user_id)
+    .fetch_all(&mut *connection)
+    .await?;
+    Ok(Some(UserDataChangedEvent {
+        user_id,
+        data,
+        delivery_targets,
+    }))
+}
+
+/// Queue the event for authenticated active sessions, keeping queue pressure bounded.
+pub async fn enqueue_user_data_changed(
+    connection: &mut sqlx::PgConnection,
+    server_id: Uuid,
+    event: UserDataChangedEvent,
+) -> Result<(), sqlx::Error> {
+    for (session_id, device_id) in event.delivery_targets {
+        let locked: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1,$2)")
+            .bind(session_id.as_u128() as i32)
+            .bind((session_id.as_u128() >> 96) as i32)
+            .fetch_one(&mut *connection)
+            .await?;
+        if !locked {
+            continue;
+        }
+        sqlx::query(
+            "UPDATE emby_remote_commands SET status='expired',delivery_owner=NULL,lease_until=NULL WHERE id IN (SELECT id FROM emby_remote_commands WHERE session_id=$1 AND status IN ('queued','delivering') AND expires_at<=clock_timestamp() ORDER BY expires_at,id LIMIT 32 FOR UPDATE SKIP LOCKED)",
+        )
+        .bind(session_id)
+        .execute(&mut *connection)
+        .await?;
+        let pending: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM emby_remote_commands WHERE session_id=$1 AND status IN ('queued','delivering') AND expires_at>clock_timestamp()",
+        )
+        .bind(session_id)
+        .fetch_one(&mut *connection)
+        .await?;
+        if pending >= 64 {
+            let _ = sqlx::query(
+                "DELETE FROM emby_remote_commands WHERE id IN (SELECT id FROM emby_remote_commands WHERE session_id=$1 AND status IN ('sent','expired') AND COALESCE(delivered_at,expires_at)<clock_timestamp()-INTERVAL '1 day' ORDER BY COALESCE(delivered_at,expires_at),id LIMIT 32 FOR UPDATE SKIP LOCKED)",
+            )
+            .bind(session_id)
+            .execute(&mut *connection)
+            .await?;
+        }
+        let pending_after_cleanup: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM emby_remote_commands WHERE session_id=$1 AND status IN ('queued','delivering') AND expires_at>clock_timestamp()",
+        )
+        .bind(session_id)
+        .fetch_one(&mut *connection)
+        .await?;
+        if pending_after_cleanup >= 64 {
+            continue;
+        }
+        sqlx::query(
+            "INSERT INTO emby_remote_commands(id,server_id,user_id,session_id,device_id,message_type,data) SELECT gen_random_uuid(),s.server_id,s.user_id,s.id,s.device_id,'UserDataChanged',$5 FROM sessions s JOIN user_tokens t ON t.id=s.token_id AND t.server_id=s.server_id JOIN users u ON u.id=s.user_id AND u.server_id=s.server_id WHERE s.id=$2 AND s.server_id=$1 AND s.user_id=$3 AND s.device_id=$4 AND s.ended_at IS NULL AND t.revoked_at IS NULL AND t.expires_at>CURRENT_TIMESTAMP AND NOT u.is_disabled",
+        )
+        .bind(server_id)
+        .bind(session_id)
+        .bind(event.user_id)
+        .bind(device_id)
+        .bind(&event.data)
+        .execute(&mut *connection)
+        .await?;
+    }
+    Ok(())
+}
+
 async fn upgrade(
     State(state): State<AppState>,
     context: AuthContext,

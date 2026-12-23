@@ -813,6 +813,21 @@ async fn update(
             .await
             .map_err(|_| AuthError::Unavailable)?;
     }
+    if progress_updated {
+        if let Some(event) = crate::emby_ws::user_data_changed_event(
+            &mut tx,
+            context.server_id,
+            context.user_id,
+            item,
+        )
+        .await
+        .map_err(|_| AuthError::Unavailable)?
+        {
+            crate::emby_ws::enqueue_user_data_changed(&mut tx, context.server_id, event)
+                .await
+                .map_err(|_| AuthError::Unavailable)?;
+        }
+    }
     tx.commit().await.map_err(|_| AuthError::Unavailable)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -934,6 +949,15 @@ async fn set_played(
     .fetch_one(&mut *tx)
     .await
     .map_err(|_| AuthError::Unavailable)?;
+    if let Some(event) =
+        crate::emby_ws::user_data_changed_event(&mut tx, context.server_id, user, item)
+            .await
+            .map_err(|_| AuthError::Unavailable)?
+    {
+        crate::emby_ws::enqueue_user_data_changed(&mut tx, context.server_id, event)
+            .await
+            .map_err(|_| AuthError::Unavailable)?;
+    }
     tx.commit().await.map_err(|_| AuthError::Unavailable)?;
     let response = json!({
         "ItemId": item,

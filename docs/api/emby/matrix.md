@@ -460,7 +460,7 @@
 | --- | --- | --- | --- | --- | --- | --- |
 | WS-CONNECT | 连接、认证、订阅与重连 | 双向 | YM-017 / crates/yunova-server/src/emby_ws.rs::upgrade | cargo check 通过；WebSocket session/device/token 绑定代码已实现 / 拒绝 deviceId/token/session 不匹配；集成场景待验证 | 编译检查；未连接目标 Emby / query api_key 与 deviceId 绑定当前登录 session；不假设 undocumented keepalive；不代表真实客户端互通 | 候选实现（目标版本待核验） |
 | WS-ENVELOPE | MessageType/Data 信封与错误处理 | 双向 | YM-017 / crates/yunova-server/src/emby_ws.rs::Envelope | MessageType/Data PascalCase JSON envelope 编译通过；实际帧待验证 / 消息大小上限 16 KiB；格式/帧异常断开 | 编译检查；未连接目标 Emby / 只按公开 WebSocket 文档实现 server-to-client envelope；完整事件枚举未知 | 候选实现（目标版本待核验） |
-| WS-EVENTS | 用户、片库、播放与会话事件（消息枚举未知） | 服务端→客户端 | 未分配 / 无 | 无 / 无 | 待目标实例核对 / 无 | 未实现 |
+| WS-EVENTS | UserDataChanged 用户数据事件；库结构事件待实现 | 服务端→客户端 | YM-017 / crates/yunova-server/src/emby_ws.rs::user_data_changed_event | UserDataChanged payload is derived from committed user state; no integration run / event enqueue is transaction-scoped and targets only active authenticated user sessions; integration pending | 编译检查；未连接目标 Emby / favorite, watched, and completed playback changes enqueue per-session events; library events remain unimplemented | 候选实现（目标版本待核验） |
 | WS-COMMANDS | 播放与遥控命令（命令枚举未知） | 服务端→客户端 | YM-017 / crates/yunova-server/src/playback/checkin.rs::enqueue_remote_command | Emby remote command/play/playstate HTTP handlers compile; no integration run / session/server/user/device scoping and capability checks in place; integration pending | 编译检查；未连接目标 Emby / Play/Playstate/GeneralCommand are server-to-client; no ack/correlation protocol defined in public doc | 候选实现（目标版本待核验） |
 
 ## 流媒体（非完整行为枚举）

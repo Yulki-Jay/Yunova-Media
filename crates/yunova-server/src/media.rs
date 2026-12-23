@@ -585,17 +585,50 @@ async fn update_favorite(
     if !emby_item_exists(&state.pool, context.server_id, item).await? {
         return Err(AuthError::Forbidden);
     }
-    if add {
-        sqlx::query("INSERT INTO user_favorites(server_id,user_id,item_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING").bind(context.server_id).bind(context.user_id).bind(item).execute(&state.pool).await.map_err(|_|AuthError::Unavailable)?;
+    let mut transaction = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
+    let changed = if add {
+        sqlx::query("INSERT INTO user_favorites(server_id,user_id,item_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
+            .bind(context.server_id)
+            .bind(context.user_id)
+            .bind(item)
+            .execute(&mut *transaction)
+            .await
+            .map_err(|_| AuthError::Unavailable)?
+            .rows_affected() != 0
     } else {
         sqlx::query("DELETE FROM user_favorites WHERE server_id=$1 AND user_id=$2 AND item_id=$3")
             .bind(context.server_id)
             .bind(context.user_id)
             .bind(item)
-            .execute(&state.pool)
+            .execute(&mut *transaction)
             .await
-            .map_err(|_| AuthError::Unavailable)?;
+            .map_err(|_| AuthError::Unavailable)?
+            .rows_affected()
+            != 0
+    };
+    if changed {
+        if let Some(event) = crate::emby_ws::user_data_changed_event(
+            &mut transaction,
+            context.server_id,
+            context.user_id,
+            item,
+        )
+        .await
+        .map_err(|_| AuthError::Unavailable)?
+        {
+            crate::emby_ws::enqueue_user_data_changed(&mut transaction, context.server_id, event)
+                .await
+                .map_err(|_| AuthError::Unavailable)?;
+        }
     }
+    transaction
+        .commit()
+        .await
+        .map_err(|_| AuthError::Unavailable)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
